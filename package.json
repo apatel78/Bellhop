@@ -1,0 +1,33 @@
+{
+  "name": "bellhop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run Claude Code from your phone by commenting on GitHub issues.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node dist/main.js",
+    "demo": "tsc -p tsconfig.build.json && node script/demo.mjs"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.0.0",
+      "onFail": "download"
+    }
+  },
+  "dependencies": {
+    "@octokit/rest": "^22.0.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

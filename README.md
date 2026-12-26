@@ -9,7 +9,7 @@
 Comment `/bellhop` on a GitHub issue and get back a pull request, a plan or an answer,
 for one person, on free hosting and the Claude subscription you already have.
 
-![Status](https://img.shields.io/badge/status-in_design-d9a441)
+![Status](https://img.shields.io/badge/status-in_development-d9a441)
 [![License](https://img.shields.io/badge/license-MIT-6e1f2b)](LICENSE)
 
 [How it works](#how-it-works) · [Features](#features) · [Commands](#commands) · [Cost](#cost) · [Security](#security) · [Roadmap](#roadmap)
@@ -17,7 +17,7 @@ for one person, on free hosting and the Claude subscription you already have.
 </div>
 
 > [!NOTE]
-> Bellhop is designed but not built yet. There is nothing to install today. This page describes what it will do, and
+> Bellhop is still being built. There is nothing to install today. This page describes what it will do, and
 > the [roadmap](#roadmap) shows how far along it is.
 
 ## How it works
@@ -82,7 +82,7 @@ Claude can run any command inside its container, and that container holds your C
 
 ## Roadmap
 
-- [ ] Read commands from GitHub
+- [x] Read commands from GitHub
 - [ ] Job queue and status reports
 - [ ] Run Claude Code in containers
 - [ ] Checks, pull requests, fix and stop

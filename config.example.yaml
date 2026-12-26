@@ -1,0 +1,20 @@
+# Copy to /etc/bellhop/config.yaml and replace every value in double angle brackets.
+# Bellhop will not start while any are left. Restart it after a change.
+owner_login: "<<FILL:GITHUB_USERNAME>>"
+inbox_repo: "<<FILL:INBOX_REPO>>"
+repos:                      # allowlist. Nothing else is touched.
+  - full_name: "<<FILL:OWNER/REPO>>"
+    base: "<<FILL:BASE_BRANCH>>"
+    setup: "<<FILL:SETUP_COMMAND>>"   # "" skips setup
+    check: "<<FILL:CHECK_COMMAND>>"   # "" skips checks
+    image: bellhop-job
+poll_seconds: 60
+max_jobs_per_day: 8         # day = America/Chicago
+max_turns: 40
+job_timeout_minutes: 30     # setup + Claude + check together
+max_fix_rounds_per_pr: 3
+paused: false               # true stops new claims
+ui:
+  port: 8787                # listens on 127.0.0.1 only
+  tailscale_login: "<<FILL:TAILSCALE_LOGIN>>"
+  display_name: "<<FILL:DISPLAY_NAME>>"
