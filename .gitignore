@@ -1,0 +1,24 @@
+# Private inputs: keep local, never commit
+bellhop-spec*.md
+bellhop-ui-source.zip
+*.zip
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+/config.yaml
+/env
+
+# Runtime data
+*.db
+*.db-shm
+*.db-wal
+/data/
+
+# Build output
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
