@@ -12,22 +12,17 @@ for one person, on free hosting and the Claude subscription you already have.
 ![Status](https://img.shields.io/badge/status-in_design-d9a441)
 [![License](https://img.shields.io/badge/license-MIT-6e1f2b)](LICENSE)
 
+[How it works](#how-it-works) · [Features](#features) · [Commands](#commands) · [Cost](#cost) · [Security](#security) · [Roadmap](#roadmap)
+
 </div>
 
 > [!NOTE]
-> Bellhop is designed but not built yet. There is nothing to install today. This page describes what it will do.
-> The roadmap below shows how far along it is.
+> Bellhop is designed but not built yet. There is nothing to install today. This page describes what it will do, and
+> the [roadmap](#roadmap) shows how far along it is.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["You comment<br/>/bellhop build"] --> B["Bellhop picks it up<br/>from GitHub"]
-    B --> C["Claude Code works<br/>in a container"]
-    C --> D["Bellhop runs<br/>your checks"]
-    D -->|pass| E["Pull request"]
-    D -->|fail| F["Draft pull request"]
-```
+![You comment /bellhop build, Bellhop picks it up from GitHub, Claude Code works in a container, and Bellhop runs your checks. If they pass you get a pull request; if they fail, a draft pull request.](docs/images/how-it-works.svg)
 
 Bellhop checks GitHub about once a minute, so the server never has to accept connections from the internet. You review
 and merge every pull request yourself.
