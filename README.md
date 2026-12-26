@@ -12,13 +12,11 @@ for one person, on free hosting and the Claude subscription you already have.
 ![Status](https://img.shields.io/badge/status-in_design-d9a441)
 [![License](https://img.shields.io/badge/license-MIT-6e1f2b)](LICENSE)
 
-[How it works](#how-it-works) · [Features](#features) · [Commands](#commands) · [Cost](#cost) · [Security](#security) · [Roadmap](#roadmap)
-
 </div>
 
 > [!NOTE]
-> Bellhop is designed but not built yet. There is nothing to install today. This page describes what it will do, and
-> the [roadmap](#roadmap) shows how far along it is.
+> Bellhop is designed but not built yet. There is nothing to install today. This page describes what it will do.
+> The roadmap below shows how far along it is.
 
 ## How it works
 

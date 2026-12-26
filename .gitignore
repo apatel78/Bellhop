@@ -1,6 +1,7 @@
 # Private inputs: keep local, never commit
-bellhop-spec*.md
-bellhop-ui-source.zip
+*.md
+!/README.md
+!/docs/*.md
 *.zip
 
 # Secrets and local config
