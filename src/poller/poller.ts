@@ -30,6 +30,9 @@ export interface PollerOptions {
   store: Store;
   log: Log;
   onTrigger: (trigger: Trigger) => void | Promise<void>;
+  /** Called before a repo is polled for the very first time. */
+  onNewRepo?: (repo: string) => Promise<void>;
+  onAuthError?: () => void;
   now?: () => number;
 }
 
@@ -44,13 +47,15 @@ export class Poller {
   }
 
   /** Polls until aborted. */
-  async run(signal: AbortSignal): Promise<void> {
+  async run(signal: AbortSignal, afterPoll?: () => Promise<void>): Promise<void> {
     while (!signal.aborted) {
       let wait = this.#o.config.poll_seconds * 1000;
       try {
         await this.pollOnce();
+        await afterPoll?.();
       } catch (error) {
         if (error instanceof AuthError) {
+          this.#o.onAuthError?.();
           this.#o.log(`${error.message}. Polling is paused. Renew GITHUB_TOKEN, then restart Bellhop.`);
           await sleepUntilAborted(signal);
           return;
@@ -86,6 +91,7 @@ export class Poller {
     const { github, store } = this.#o;
     let cursor = store.getCursor(repo);
     if (!cursor) {
+      await this.#o.onNewRepo?.(repo);
       // GitHub's times have no milliseconds.
       const start = new Date(Math.floor(this.#now() / 1000) * 1000).toISOString().replace(".000Z", "Z");
       cursor = { since: start, firstStartedAt: start };

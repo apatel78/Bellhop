@@ -83,7 +83,7 @@ Claude can run any command inside its container, and that container holds your C
 ## Roadmap
 
 - [x] Read commands from GitHub
-- [ ] Job queue and status reports
+- [x] Job queue and status reports
 - [ ] Run Claude Code in containers
 - [ ] Checks, pull requests, fix and stop
 - [ ] Plans and linked issues

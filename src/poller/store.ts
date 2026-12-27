@@ -1,6 +1,6 @@
 /**
- * What the poller must remember. Kept in memory for now, which is enough for a dry run.
- * Build step 2 replaces this with the SQLite tables "cursors" and "processed".
+ * What the poller must remember between polls. The real service keeps it in SQLite. A dry run
+ * keeps it in memory, so trying Bellhop out never uses up a real command.
  */
 export interface Store {
   getCursor(repo: string): Cursor | undefined;

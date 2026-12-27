@@ -3,7 +3,7 @@ import { loadConfig, StartupError } from "./config/config.js";
 import { readSecrets } from "./config/env.js";
 import { dryRun } from "./dry-run.js";
 import { GitHubClient } from "./github/client.js";
-import { createLog } from "./log.js";
+import { createLog, createRedactor } from "./log.js";
 import { Poller } from "./poller/poller.js";
 import { MemoryStore } from "./poller/store.js";
 
@@ -15,7 +15,7 @@ async function main(): Promise<void> {
     throw new StartupError("only --dry-run works so far: running jobs is not built yet");
   }
 
-  const log = createLog([secrets.githubToken]);
+  const log = createLog(createRedactor([secrets.githubToken]));
   const poller = new Poller({
     config,
     github: new GitHubClient(secrets.githubToken),

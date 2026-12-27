@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { loadConfig, parseConfig } from "../src/config/config.js";
 import { readSecrets } from "../src/config/env.js";
-import { createLog } from "../src/log.js";
+import { createLog, createRedactor } from "../src/log.js";
 import { CONFIG_YAML } from "./helpers.js";
 
 const example = readFileSync("config.example.yaml", "utf8");
@@ -59,6 +59,6 @@ test("needs a GitHub token", () => {
 
 test("the log hides secrets", () => {
   const lines: string[] = [];
-  createLog(["tok123"], (line) => lines.push(line))("a tok123 b tok123");
+  createLog(createRedactor(["tok123", ""]), (line) => lines.push(line))("a tok123 b tok123");
   expect(lines[0]).toMatch(/ a \[hidden\] b \[hidden\]$/);
 });

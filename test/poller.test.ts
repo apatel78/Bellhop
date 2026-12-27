@@ -18,9 +18,12 @@ const LATER = "2026-06-01T12:00:30Z";
 const OWNER = { login: "owner", type: "User" };
 const STRANGER = { login: "stranger", type: "User" };
 
-class FakeGitHub implements GitHub {
+class FakeGitHub implements Pick<
+  GitHub,
+  "listComments" | "listLabelledIssues" | "listIssueEvents" | "getPullRequest"
+> {
   comments: Record<string, Comment[]> = {};
-  labelled: Record<string, Issue[]> = {};
+  labelled: Record<string, Pick<Issue, "number" | "pull_request">[]> = {};
   events: Record<number, IssueEvent[]> = {};
   prs: Record<number, PullRequest> = {};
   asked: string[] = [];
@@ -32,7 +35,7 @@ class FakeGitHub implements GitHub {
     return (this.comments[repo] ?? []).filter((c) => c.updated_at >= since);
   }
   async listLabelledIssues(repo: string) {
-    return this.labelled[repo] ?? [];
+    return (this.labelled[repo] ?? []) as Issue[];
   }
   async listIssueEvents(_: string, issue: number) {
     return this.events[issue] ?? [];
@@ -66,7 +69,7 @@ beforeEach(async () => {
 function newPoller() {
   return new Poller({
     config: testConfig(),
-    github,
+    github: github as unknown as GitHub,
     store,
     log: (line) => logs.push(line),
     onTrigger: (trigger) => void triggers.push(trigger),
@@ -97,6 +100,7 @@ function label(actor: IssueEvent["actor"], created_at = LATER, repo = "owner/app
 const pull = (extra: Partial<PullRequest["head"]> = {}, state = "open"): PullRequest => ({
   number: 6,
   state,
+  html_url: "https://github.com/owner/app/pull/6",
   head: { ref: "bellhop/issue-5-x", repo: { full_name: "owner/app" }, ...extra },
 });
 
