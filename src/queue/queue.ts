@@ -38,6 +38,9 @@ export interface Job {
   started_at: string | null;
   finished_at: string | null;
   status_updated_at: string;
+  /** When a job blocked by the usage limit goes back in the queue. */
+  requeue_at: string | null;
+  requeued: 0 | 1;
 }
 
 export type NewJob = Pick<Job, "repo" | "issue" | "kind" | "trigger_id" | "notes" | "title" | "command_text"> &
@@ -46,18 +49,21 @@ export type NewJob = Pick<Job, "repo" | "issue" | "kind" | "trigger_id" | "notes
 /** How a job ended. */
 export type JobResult = { state: FinalState; code: string } & Partial<
   Pick<Job, "summary" | "question" | "options" | "filed_issues" | "branch" | "pr_url" | "pr_state" | "turns">
->;
+> & { /** USAGE_LIMIT only: when the limit resets */ resumeAt?: string };
 
 export interface Check {
   exit_code: number;
 }
 
 const REBUILD_TRIGGER = "rebuild:";
+const MIN_FREE_BYTES = 5e9;
 
 export interface QueueOptions {
   db: Db;
   config: Config;
   now: () => number;
+  /** Free space for jobs */
+  freeBytes?: () => number;
   /** Called after anything is queued, changes state or is waiting to be posted. */
   onChange?: () => void;
   /** Called when a running job must be killed. Its state is already "stopped". */
@@ -127,8 +133,9 @@ export class Queue {
 
   /** Takes the oldest job that may run now and marks it running. */
   claim(): Job | undefined {
+    this.#checkDisk();
     if (this.#o.config.paused || this.pause()) return undefined;
-    let changed = false;
+    let changed = this.#requeue();
     const job = this.#db.transaction(() => {
       for (;;) {
         const next = this.#db
@@ -161,6 +168,38 @@ export class Queue {
     return job;
   }
 
+  /** Puts jobs that waited out the usage limit back in the queue. */
+  #requeue(): boolean {
+    return this.#db.transaction(() => {
+      const due = this.#db
+        .prepare<[string], Job>("SELECT * FROM jobs WHERE state = 'blocked' AND requeue_at <= ? ORDER BY id")
+        .all(this.#at());
+      for (const job of due) {
+        if (this.latest(job.repo, job.issue)!.id !== job.id) {
+          // Something newer happened on this issue, such as a retry.
+          this.#db.prepare("UPDATE jobs SET requeue_at = NULL WHERE id = ?").run(job.id);
+          continue;
+        }
+        this.#update(job.id, {
+          state: "queued",
+          code: null,
+          summary: null,
+          requeue_at: null,
+          requeued: 1,
+          finished_at: null,
+        });
+      }
+      return due.length > 0;
+    })();
+  }
+
+  #checkDisk(): void {
+    const low = (this.#o.freeBytes?.() ?? Infinity) < MIN_FREE_BYTES;
+    const pause = this.pause();
+    if (low && !pause) this.setPause("LOW_DISK");
+    if (!low && pause?.reason === "LOW_DISK") this.clearPause();
+  }
+
   claimedToday(): number {
     return this.#db
       .prepare<[string], { n: number }>("SELECT count(*) AS n FROM jobs WHERE claimed_at >= ?")
@@ -171,7 +210,10 @@ export class Queue {
   finish(id: number, result: JobResult): void {
     this.#db.transaction(() => {
       if (this.get(id)?.state !== "running") return;
-      this.#update(id, { ...result, finished_at: this.#at() });
+      const { resumeAt, ...changes } = result;
+      const requeue = resumeAt && !this.get(id)!.requeued ? { requeue_at: resumeAt } : {};
+      this.#update(id, { ...changes, ...requeue, finished_at: this.#at() });
+      if (resumeAt) this.setPause(result.code, resumeAt);
       if (result.code === "AUTH_FAILED") this.setPause("AUTH_FAILED");
     })();
     this.#o.onChange?.();
@@ -181,7 +223,8 @@ export class Queue {
   stop(repo: string, issue: number): Job[] {
     const active = this.#db
       .prepare<[string, number, number], Job>(
-        `SELECT * FROM jobs WHERE repo = ? AND (issue = ? OR parent_issue = ?) AND state IN ('queued','running')
+        `SELECT * FROM jobs WHERE repo = ? AND (issue = ? OR parent_issue = ?)
+           AND (state IN ('queued','running') OR requeue_at IS NOT NULL)
          ORDER BY id`,
       )
       .all(repo, issue, issue);
@@ -190,6 +233,7 @@ export class Queue {
         state: "stopped",
         code: "STOPPED",
         summary: job.state === "running" ? "You stopped it while it was running. Nothing was pushed." : "You stopped it before it started.",
+        requeue_at: null,
         finished_at: this.#at(),
       });
       if (job.state === "running") this.#o.onStop?.(job.id);

@@ -24,6 +24,8 @@ let logs: string[];
 let app: App;
 let runJob: (job: Job, signal: AbortSignal) => Promise<JobResult>;
 let ran: Job[];
+let freeBytes: number;
+let newDays: number;
 let stopWorker: (() => Promise<void>) | undefined;
 
 const done: JobResult = { state: "pr_open", code: "OK", summary: "Did it.", pr_url: `https://github.com/${APP}/pull/6` };
@@ -37,6 +39,8 @@ beforeEach(async () => {
   config = testConfig();
   logs = [];
   ran = [];
+  freeBytes = 1e12;
+  newDays = 0;
   runJob = async () => done;
   app = open();
   await app.pollOnce();
@@ -61,6 +65,8 @@ function open() {
     redact: createRedactor(["SECRET"]),
     log: (line) => logs.push(line),
     now: () => now,
+    freeBytes: () => freeBytes,
+    onNewDay: async () => void newDays++,
   });
 }
 
@@ -449,4 +455,74 @@ test("backs up once a day and keeps seven", async () => {
   expect(names).toHaveLength(7);
   expect(names[0]).toBe("bellhop-2026-06-03.db");
   expect(existsSync(join(dir, "backups", "bellhop-2026-06-09.db"))).toBe(true);
+});
+
+test("the usage limit pauses everything, then the job runs again by itself, once", async () => {
+  const limited = async (): Promise<JobResult> => ({
+    state: "blocked",
+    code: "USAGE_LIMIT",
+    summary: "Limit reached.",
+    resumeAt: new Date(now + HOUR).toISOString(),
+  });
+  runJob = limited;
+  github.say(APP, 5, "/bellhop build");
+  await settle();
+  expect(github.body(APP, 5)).toContain(
+    "Result: Limit reached. The job starts again by itself after 2026-06-01T13:00:00-05:00.\nNeeds from you: none",
+  );
+  github.say(APP, 7, "/bellhop build");
+  await app.pollOnce();
+  expect(ran).toHaveLength(1);
+
+  now += HOUR;
+  await app.pollOnce();
+  await expect.poll(() => ran.map((j) => j.issue)).toEqual([5, 5]); // the older job goes first
+  await expect.poll(() => app.queue.latest(APP, 5)?.state).toBe("blocked");
+  await app.pollOnce();
+  expect(github.body(APP, 5)).toContain("Needs from you: Comment /bellhop retry when your Claude limit has reset.");
+
+  runJob = async () => done;
+  now += HOUR;
+  await app.pollOnce();
+  await settle();
+  expect(ran.map((j) => j.issue)).toEqual([5, 5, 7]);
+});
+
+test("a job waiting out the usage limit can be stopped, or replaced by a retry", async () => {
+  runJob = async () => ({ state: "blocked", code: "USAGE_LIMIT", resumeAt: new Date(now + HOUR).toISOString() });
+  github.say(APP, 5, "/bellhop build");
+  await settle();
+  app.queue.clearPause();
+  github.say(APP, 7, "/bellhop build");
+  await app.pollOnce();
+  await settle();
+
+  github.say(APP, 5, "/bellhop stop");
+  github.say(APP, 7, "/bellhop retry");
+  await app.pollOnce();
+  expect(app.queue.latest(APP, 5)?.state).toBe("stopped");
+  runJob = async () => done;
+  now += HOUR;
+  await app.pollOnce();
+  await settle();
+  expect(ran.map((j) => [j.id, j.issue])).toEqual([[1, 5], [2, 7], [3, 7]]);
+});
+
+test("a full disk pauses the queue until there is room", async () => {
+  freeBytes = 4e9;
+  github.say(APP, 5, "/bellhop build");
+  await app.pollOnce();
+  expect(app.queue.claim()).toBeUndefined();
+  expect(app.queue.pause()?.reason).toBe("LOW_DISK");
+  freeBytes = 6e9;
+  await settle();
+  expect(ran).toHaveLength(1);
+});
+
+test("daily cleanup runs once a day", async () => {
+  await app.pollOnce();
+  expect(newDays).toBe(1);
+  now += 24 * HOUR;
+  await app.pollOnce();
+  expect(newDays).toBe(2);
 });

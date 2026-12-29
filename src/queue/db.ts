@@ -83,6 +83,11 @@ const MIGRATIONS = [
     body TEXT NOT NULL
   );
   `,
+  // A job stopped by the plan's usage limit is queued again by itself, once.
+  `
+  ALTER TABLE jobs ADD COLUMN requeue_at TEXT;
+  ALTER TABLE jobs ADD COLUMN requeued INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDatabase(path: string): Db {

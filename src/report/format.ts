@@ -28,6 +28,8 @@ function needsFromOwner(job: Job): string | undefined {
     case "planned":
       return "Comment /bellhop go to build these issues.";
     case "blocked":
+      if (job.requeue_at) return undefined; // it starts again by itself
+      if (job.code === "USAGE_LIMIT") return "Comment /bellhop retry when your Claude limit has reset.";
       if (job.code === "DAILY_CAP") return "Comment /bellhop retry tomorrow.";
       if (job.code === "FIX_LIMIT") return `Finish PR #${prNumber(job)} by hand, or close it and build again.`;
       if (job.code === "AUTH_FAILED") return "Renew the token, restart Bellhop, then comment /bellhop retry.";
@@ -39,11 +41,16 @@ function needsFromOwner(job: Job): string | undefined {
   }
 }
 
+function fullSummary(job: Job): string {
+  const again = job.requeue_at ? ` The job starts again by itself after ${localIso(Date.parse(job.requeue_at))}.` : "";
+  return (job.summary ?? "") + again;
+}
+
 /** The machine-readable block. Field names and order must never change. */
 export function statusBlock(job: Job, check: Check | undefined): string {
   const filed = (JSON.parse(job.filed_issues) as number[]).map((n) => `#${n}`).join(", ");
   // A run job's answer keeps its line breaks. Everything else is one line.
-  const result = job.kind === "run" ? safe(job.summary ?? "").trim() : oneLine(job.summary ?? "");
+  const result = job.kind === "run" && job.state === "answered" ? safe(job.summary ?? "").trim() : oneLine(fullSummary(job));
   return [
     START,
     `Job: ${job.id}`,
@@ -64,7 +71,7 @@ export function stateComment(job: Job, check: Check | undefined): string {
   const lines = [`Bellhop #${job.id}: ${job.state}.`];
   if (job.state === "queued") lines.push(`This ${job.kind} job is waiting its turn.`);
   if (job.state === "running") lines.push(`Working on this ${job.kind} job now.`);
-  if (job.summary) lines.push(safe(job.summary).trim());
+  if (job.summary) lines.push(safe(fullSummary(job)).trim());
   if (job.pr_url) lines.push(`PR: ${job.pr_url}`);
   if (check) lines.push(check.exit_code === 0 ? "The checks pass." : "The checks fail.");
   const filed = JSON.parse(job.filed_issues) as number[];

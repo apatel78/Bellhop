@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "./config/config.js";
 import type { GitHub } from "./github/client.js";
@@ -11,6 +11,7 @@ import { Queue } from "./queue/queue.js";
 import { SqliteStore } from "./queue/sqlite-store.js";
 import { Worker, type RunJob } from "./queue/worker.js";
 import { ACTIVE_LABELS, Reporter } from "./report/reporter.js";
+import { localDate } from "./time.js";
 
 export interface AppOptions {
   config: Config;
@@ -21,6 +22,9 @@ export interface AppOptions {
   redact: Redact;
   log: Log;
   now?: () => number;
+  freeBytes?: () => number;
+  /** Runs once a day, starting with the first poll. */
+  onNewDay?: (now: number) => Promise<void>;
 }
 
 /** The whole service: polls, queues, runs and reports. */
@@ -52,6 +56,7 @@ export class App {
       db: this.#db,
       config,
       now: this.#now,
+      freeBytes: options.freeBytes ?? (() => freeBytes(dataDir)),
       onChange: () => {
         this.worker.wake();
         void this.#reporter.flush();
@@ -105,8 +110,13 @@ export class App {
     await this.#reporter.flush();
     try {
       await backUpDaily(this.#db, join(this.#o.dataDir, "backups"), this.#now());
+      const today = localDate(this.#now());
+      if (this.queue.getService("last_cleanup") !== today) {
+        await this.#o.onNewDay?.(this.#now());
+        this.queue.setService("last_cleanup", today);
+      }
     } catch (error) {
-      this.#o.log(`backup failed, will try again: ${(error as Error).message}`);
+      this.#o.log(`backup or cleanup failed, will try again: ${(error as Error).message}`);
     }
   }
 
@@ -118,4 +128,9 @@ export class App {
       }
     }
   }
+}
+
+function freeBytes(folder: string): number {
+  const { bavail, bsize } = statfsSync(folder);
+  return bavail * bsize;
 }

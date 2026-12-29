@@ -11,6 +11,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "node dist/main.js",
+    "build-image": "docker build --build-arg BELLHOP_UID=$(id -u) -t bellhop-job docker/job",
+    "check-docker": "tsc -p tsconfig.build.json && node script/check-docker.ts",
+    "check-firewall": "sh script/check-firewall.sh",
     "demo": "tsc -p tsconfig.build.json && node script/demo.ts"
   },
   "devEngines": {

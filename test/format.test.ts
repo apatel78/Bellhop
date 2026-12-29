@@ -7,7 +7,7 @@ const job = (extra: Partial<Job> = {}): Job => ({
   trigger_id: "comment:1", notes: "", branch: null, pr_url: null, pr_state: null, summary: null, question: null,
   options: "[]", filed_issues: "[]", fix_round: null, turns: null, title: "T", command_text: "/bellhop build",
   not_before: null, created_at: "", claimed_at: null, started_at: null, finished_at: null,
-  status_updated_at: "2026-12-26T19:36:09.000Z", ...extra,
+  status_updated_at: "2026-12-26T19:36:09.000Z", requeue_at: null, requeued: 0, ...extra,
 });
 
 test("the status block is exactly the spec's format", () => {

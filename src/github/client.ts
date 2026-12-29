@@ -19,6 +19,7 @@ export interface Issue {
   number: number;
   title: string;
   body: string | null;
+  user: User | null;
   labels: { name: string }[];
   pull_request?: unknown;
 }
@@ -40,6 +41,8 @@ export interface PullRequest {
 
 export interface GitHub {
   listComments(repo: string, since: string): Promise<Comment[]>;
+  /** All comments on one issue, oldest first. */
+  listIssueComments(repo: string, issue: number): Promise<Comment[]>;
   listLabelledIssues(repo: string, label: string): Promise<Issue[]>;
   listIssueEvents(repo: string, issue: number): Promise<IssueEvent[]>;
   getPullRequest(repo: string, number: number): Promise<PullRequest>;
@@ -101,6 +104,10 @@ export class GitHubClient implements GitHub {
     return this.#list<Comment>(
       `/repos/${repo}/issues/comments?sort=created&direction=asc&since=${encodeURIComponent(since)}&per_page=100`,
     );
+  }
+
+  listIssueComments(repo: string, issue: number) {
+    return this.#list<Comment>(`/repos/${repo}/issues/${issue}/comments?per_page=100`);
   }
 
   listLabelledIssues(repo: string, label: string) {

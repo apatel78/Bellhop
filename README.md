@@ -84,7 +84,7 @@ Claude can run any command inside its container, and that container holds your C
 
 - [x] Read commands from GitHub
 - [x] Job queue and status reports
-- [ ] Run Claude Code in containers
+- [x] Run Claude Code in containers
 - [ ] Checks, pull requests, fix and stop
 - [ ] Plans and linked issues
 - [ ] Phone app

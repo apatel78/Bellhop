@@ -23,7 +23,7 @@ export class FakeGitHub implements GitHub {
   // What the owner does
 
   addIssue(repo: string, number: number, title: string, body: string | null = null, labels: string[] = []) {
-    this.issues.set(`${repo}#${number}`, { number, title, body, labels: labels.map((name) => ({ name })) });
+    this.issues.set(`${repo}#${number}`, { number, title, body, user: OWNER, labels: labels.map((name) => ({ name })) });
   }
 
   addPr(repo: string, number: number, ref: string, state = "open") {
@@ -63,6 +63,10 @@ export class FakeGitHub implements GitHub {
   async listComments(repo: string, since: string) {
     await this.before("listComments");
     return (this.comments.get(repo) ?? []).filter((c) => c.updated_at >= since);
+  }
+
+  async listIssueComments(repo: string, issue: number) {
+    return (this.comments.get(repo) ?? []).filter((c) => c.issue_url.endsWith(`/issues/${issue}`));
   }
 
   async listLabelledIssues(repo: string, label: string) {
