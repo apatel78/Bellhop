@@ -1,4 +1,4 @@
-import { NotFoundError, type GitHub, type Issue, type NewIssue, type PullRequest, type User } from "../src/github/client.ts";
+import { NotFoundError, type GitHub, type Issue, type NewIssue, type NewPullRequest, type PullRequest, type User } from "../src/github/client.ts";
 
 const OWNER: User = { login: "owner", type: "User" };
 export const STRANGER: User = { login: "stranger", type: "User" };
@@ -23,13 +23,13 @@ export class FakeGitHub implements GitHub {
     this.issues.set(`${repo}#${number}`, { number, title, body, html_url, user, labels: labels.map((name) => ({ name })) });
   }
 
-  closeIssue(repo: string, number: number) {
+  close(repo: string, number: number) {
     this.issues.get(`${repo}#${number}`)!.closed = true;
   }
 
   addPr(repo: string, number: number, ref: string, more: Partial<PullRequest> = {}) {
     const html_url = `https://github.com/${repo}/pull/${number}`;
-    this.prs.set(`${repo}#${number}`, { number, state: "open", html_url, head: { ref, repo: { full_name: repo } }, ...more });
+    this.prs.set(`${repo}#${number}`, { number, node_id: `PR_${number}`, title: "", body: null, state: "open", html_url, head: { ref, repo: { full_name: repo } }, ...more });
   }
 
   // What Bellhop left behind
@@ -59,8 +59,7 @@ export class FakeGitHub implements GitHub {
   async createIssue(repo: string, { title, body, labels }: NewIssue) {
     const call = `create ${repo}`;
     await this.#write(call);
-    const used = [...this.issues.keys(), ...this.prs.keys()].filter((key) => key.startsWith(`${repo}#`));
-    const number = Math.max(0, ...used.map((key) => Number(key.split("#")[1]))) + 1;
+    const number = this.#nextNumber(repo);
     this.addIssue(repo, number, title, body, labels);
     this.after(call);
     return structuredClone(this.issues.get(`${repo}#${number}`)!);
@@ -82,8 +81,41 @@ export class FakeGitHub implements GitHub {
     found.labels = found.labels.filter((l) => l.name !== name);
   }
 
+  async closeIssue(repo: string, issue: number) {
+    await this.#write(`close #${issue}`);
+    this.close(repo, issue);
+  }
+
+  async createPullRequest(repo: string, { title, body, head, base, draft }: NewPullRequest) {
+    const call = `pr ${head} into ${base}${draft ? " (draft)" : ""}`;
+    await this.#write(call);
+    const number = this.#nextNumber(repo);
+    this.addPr(repo, number, head, { title, body, draft });
+    this.after(call);
+    return structuredClone(this.prs.get(`${repo}#${number}`)!);
+  }
+
+  async updatePullRequest(repo: string, number: number, change: { title: string; body: string }) {
+    await this.#write(`edit PR ${number}`);
+    Object.assign(this.prs.get(`${repo}#${number}`)!, change);
+  }
+
+  async setDraft({ node_id }: PullRequest, draft: boolean) {
+    await this.#write(draft ? "make draft" : "make ready");
+    for (const pr of this.prs.values()) if (pr.node_id === node_id) pr.draft = draft;
+  }
+
+  async getUserId() {
+    return 42;
+  }
+
   tokenExpiresAt() {
     return this.expires;
+  }
+
+  #nextNumber(repo: string) {
+    const used = [...this.issues.keys(), ...this.prs.keys()].filter((key) => key.startsWith(`${repo}#`));
+    return Math.max(0, ...used.map((key) => Number(key.split("#")[1]))) + 1;
   }
 
   async #write(what: string) {

@@ -30,7 +30,7 @@ beforeEach(async () => {
   logs = [];
   const log = (line: string) => void logs.push(line);
   app = new App({
-    config: testConfig(), github, dataDir: join(dir, "data"), builds: true, redact: (t) => t, log,
+    config: testConfig(), github, dataDir: join(dir, "data"), redact: (t) => t, log,
     runJob: async () => ({ state: "answered", code: "OK", summary: "Yes." }),
   });
   await app.pollOnce();

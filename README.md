@@ -87,7 +87,7 @@ Claude can run any command inside its container, and that container holds your C
 - [x] Run Claude Code in containers
 - [x] The app and board, and asking questions
 - [x] Setup script and [install guide](docs/install.md)
-- [ ] Builds, checks, pull requests and fixes
+- [x] Builds, checks, pull requests and fixes
 - [ ] Review before each pull request, notifications and history
 - [ ] Orca, planning chats and tickets from a plan
 - [ ] Orca in the setup script

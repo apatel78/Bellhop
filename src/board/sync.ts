@@ -79,6 +79,15 @@ export class Sync {
       if (tickets.version(repo) === version) tickets.replaceOpen(repo, issues);
     } while (tickets.version(repo) !== version);
 
+    for (const issue of tickets.leftOpenByMerge(repo)) {
+      try {
+        await github.closeIssue(repo, issue);
+      } catch (error) {
+        if (error instanceof AuthError || error instanceof RateLimitError) throw error;
+        this.#o.log(`${repo}#${issue}: could not close it after its merge: ${(error as Error).message}`);
+      }
+    }
+
     const open = (await github.listOpenPullRequests(repo)).filter(
       (pr) => pr.head.repo?.full_name.toLowerCase() === repo.toLowerCase(), // not from a fork
     );

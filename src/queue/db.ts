@@ -194,6 +194,12 @@ export const MIGRATIONS = [
     created_at TEXT NOT NULL
   );
   `,
+  // Builds: problems Claude noticed on the way, and whether a merged pull request's issue has been seen to.
+  `
+  ALTER TABLE jobs ADD COLUMN follow_ups TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE pulls ADD COLUMN issue_settled INTEGER NOT NULL DEFAULT 0;
+  UPDATE pulls SET issue_settled = 1 WHERE state <> 'open';
+  `,
 ];
 
 export function openDatabase(path: string): Db {

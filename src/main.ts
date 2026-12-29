@@ -27,17 +27,17 @@ async function main(): Promise<void> {
   const dataDir = realpathSync(values["data-dir"]);
   const containers = new DockerContainers(dataDir);
   await containers.prepare([DEFAULT_IMAGE, ...config.repos.map((r) => r.image)]);
-  const repos = new GitRepos(dataDir, githubToken);
-  const runner = new Runner({ config, containers, repos, dataDir, claudeToken, redact, log });
+  const repos = new GitRepos(dataDir, githubToken, [claudeToken]);
+  const github = new GitHubClient(githubToken);
+  const runner = new Runner({ config, containers, repos, github, dataDir, claudeToken, redact, log });
 
   const app = new App({
     config,
-    github: new GitHubClient(githubToken),
+    github,
     dataDir,
     redact,
     log,
     runJob: (job, signal, context) => runner.run(job, signal, context),
-    builds: false, // build step 5
     onNewDay: async (now) => {
       pruneLogs(join(dataDir, "logs"), now);
       if (new Date(now).getDay() === 0) await containers.pruneImages();

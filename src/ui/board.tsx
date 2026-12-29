@@ -163,6 +163,7 @@ function QueueState({ board }: { board: BoardData }) {
 function TicketCard({ card, showStage }: { card: Card; showStage?: boolean }) {
   const path = `/ticket/${card.repo}/${card.issue}`;
   const line = cardLine(card);
+  const { busy, error, send } = useAct();
   return (
     <article className={card.needsYou ? "card hot" : "card"}>
       <div className="row">
@@ -173,13 +174,21 @@ function TicketCard({ card, showStage }: { card: Card; showStage?: boolean }) {
         {card.size && <span className="size">{card.size}</span>}
         <span className="grow" />
         {showStage && <span className="size">{STAGES.find((s) => s.id === card.stage)!.name}</span>}
-        {card.job && (card.stage !== "merged" || card.job.state === "running") && <JobTag job={card.job} />}
+        {card.job && card.stage !== "merged" && !(card.job.state === "pr_open" && card.job.code === "OK") && <JobTag job={card.job} />}
       </div>
       <h3>
         <Link to={path}>{card.title}</Link>
       </h3>
       {card.from && !card.job && <p className="line">From {card.from}</p>}
       {line && <p className="line">{line}</p>}
+      {card.stage === "ready" && card.can.includes("build") && !card.needsYou && !card.can.includes("approve") && (
+        <div className="chips">
+          <button className="chip on" disabled={busy} onClick={() => send({ kind: "build", repo: card.repo, issue: card.issue })}>
+            Build
+          </button>
+        </div>
+      )}
+      <Problem>{error}</Problem>
       {card.stage === "pr" && card.pr && (
         <div className="chips">
           <Out to={card.pr.url} className="chip on">
@@ -307,7 +316,7 @@ function Composer({ board, repo }: { board: BoardData; repo: string }) {
             New ticket
           </button>
         )}
-        {hasRepo && board.builds && (
+        {hasRepo && (
           <button className="chip" disabled={!ready} onClick={() => file(true)}>
             Build it
           </button>

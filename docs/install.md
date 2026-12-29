@@ -11,14 +11,34 @@ Already have a Linux machine that stays on? With Ubuntu 24.04, 4 GB of memory an
 
 1. Sign up at [oracle.com/cloud/free](https://www.oracle.com/cloud/free/). Your home region can't be changed later, and free
    servers only work there. Oracle refuses prepaid and virtual cards. **Don't upgrade to Pay As You Go**: that account can be charged.
-2. In the Oracle console, open the menu, then **Compute**, **Instances**, **Create instance**.
-3. **Change image**: Ubuntu, **Canonical Ubuntu 24.04** (not Minimal).
-4. **Change shape**: **Ampere**, **VM.Standard.A1.Flex**, with **2 OCPUs** and **12 GB** of memory. That is all of the free allowance.
-5. Networking: create a new virtual cloud network and subnet, and keep **Automatically assign public IPv4 address** on.
+
+### Make the network first
+
+The server needs a **public subnet**. Without one, Oracle greys out the public IPv4 address when you create the server.
+
+1. In the Oracle console, open the menu, then **Networking**, **Virtual cloud networks**.
+2. Choose **Start VCN Wizard** (it may be under **Actions**), then **Create VCN with Internet Connectivity**.
+3. Name it `bellhop`, leave everything else as it is, and go through to **Create**.
+4. Open the new network and look at its **Subnets**. There are two, and you want the one with **public** in its name.
+
+### Then the server
+
+1. Open the menu, then **Compute**, **Instances**, **Create instance**.
+2. **Change image**: Ubuntu, **Canonical Ubuntu 24.04** (not Minimal).
+3. **Change shape**: **Ampere**, **VM.Standard.A1.Flex**, with **2 OCPUs** and **12 GB** of memory. That is all of the free allowance.
+4. Networking: **Select existing virtual cloud network** and pick `bellhop`. Then **Select existing subnet** and pick the **public** one.
+5. Turn on **Automatically assign public IPv4 address**.
 6. SSH keys: **Generate a key pair for me**, then **Save private key**.
 7. Leave the boot volume at its default of 50 GB, and select **Create**.
 
-If it says **out of host capacity**, pick another availability domain or try again later.
+**Public IPv4 address greyed out?** The private subnet is selected. Go back to 4 and pick the public one.
+
+**An estimated cost of about $2?** That is the disk. The estimate doesn't seem to take off the free allowance, which covers 50 GB. It is not
+a bill, but look at **Billing** after a day or two to be sure it says $0.
+
+**Out of capacity?** Oracle has no free servers left there right now. Under **Placement**, try another availability domain if there is one,
+and don't pick a fault domain. Asking for 6 GB of memory can help too, and you can raise it later. Keep 2 OCPUs. Otherwise try again later:
+it can take days. The network stays, so only this second part needs repeating. Each try makes a new SSH key, so keep the one from the try that works.
 
 ## 2. Get Tailscale
 

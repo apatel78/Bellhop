@@ -31,7 +31,6 @@ let ran: Job[];
 let said: string[][];
 let freeBytes: number;
 let newDays: number;
-let builds: boolean;
 let stopWorker: (() => Promise<void>) | undefined;
 
 const built: JobResult = {
@@ -50,7 +49,6 @@ beforeEach(async () => {
   said = [];
   freeBytes = 1e12;
   newDays = 0;
-  builds = true;
   runJob = async (job) => (job.kind === "run" ? answered : { ...built, pr_url: `https://github.com/${APP}/pull/${job.issue}0` });
   app = open();
   await app.pollOnce();
@@ -68,7 +66,6 @@ function open() {
     config,
     github,
     dataDir: dir,
-    builds,
     runJob: (job, signal, context) => {
       ran.push(job);
       said.push(context.messages.map((m) => `${m.sender}: ${m.text}`));
@@ -131,7 +128,7 @@ const untilAborted = (_: Job, signal: AbortSignal) =>
 
 test("open issues are tickets, and a closed one leaves the board", async () => {
   expect(app.board.board().tickets.map((t) => [t.issue, t.stage])).toEqual([[8, "planning"], [7, "planning"], [5, "planning"]]);
-  github.closeIssue(APP, 7);
+  github.close(APP, 7);
   github.issues.set(`${APP}#9`, { ...github.issues.get(`${APP}#5`)!, number: 9, pull_request: {} });
   await app.pollOnce();
   expect(app.board.board().tickets.map((t) => t.issue)).toEqual([8, 5]);
@@ -151,7 +148,7 @@ test("the stage follows labels, jobs and pull requests", async () => {
   expect(card(9)).toMatchObject({ stage: "pr", needsYou: true, pr: { number: 90, draft: false, state: "open" }, can: ["fix"] });
 
   github.addPr(APP, 90, "bellhop/issue-9-ready", { state: "closed", merged_at: new Date(now).toISOString() });
-  github.closeIssue(APP, 9);
+  github.close(APP, 9);
   await app.pollOnce();
   expect(card(9)).toMatchObject({ stage: "merged", needsYou: false, can: [] });
   now += 8 * DAY;
@@ -380,14 +377,6 @@ test("actions that do not fit are refused and change nothing", async () => {
   expect(query("SELECT (SELECT count(*) FROM jobs) + (SELECT count(*) FROM actions) + (SELECT count(*) FROM outbox)")).toBe(0);
 });
 
-test("a version that cannot build says so and offers no build", async () => {
-  builds = false;
-  await restart();
-  await app.pollOnce();
-  expect(card(5).can).toEqual(["ready"]);
-  expect(() => build(5)).toThrow(/cannot build yet/);
-});
-
 test("fix works on the PR's branch and stops at the limit", async () => {
   github.addPr(APP, 60, "bellhop/issue-5-x");
   await app.pollOnce();
@@ -421,6 +410,50 @@ test("a failed check makes a draft that needs me", async () => {
 });
 
 // The queue
+
+test("steps and check results are on the ticket, and secrets in them are hidden", async () => {
+  runJob = async (_job, _signal, { onStep, onCheck, ticket }) => {
+    expect(ticket).toMatchObject({ title: "Issue 5", approved: true });
+    onStep("clone", "running");
+    onStep("clone", "done");
+    onStep("check", "running");
+    onCheck({ command: "npm test", exit_code: 1, seconds: 3, passed: 1, failed: 1, skipped: 0, output_tail: "bad SECRET" });
+    return { ...built, state: "failed", code: "SETUP_FAILED" };
+  };
+  press({ kind: "build", repo: APP, issue: 5 });
+  await settle();
+  const [job] = app.board.ticket(APP, 5)!.jobs;
+  expect(job!.steps!.map((s) => `${s.name} ${s.state}`)).toEqual(["clone done", "check failed"]);
+  expect(job!.check).toMatchObject({ exitCode: 1, failed: 1, output: "bad [hidden]" });
+});
+
+test("a follow-up is filed once, and only when I say so", async () => {
+  runJob = async () => ({ ...built, follow_ups: JSON.stringify([{ title: "Slow\nquery", body: "In db.ts" }]) });
+  press({ kind: "build", repo: APP, issue: 5 });
+  await settle();
+  expect(github.issues.size).toBe(3);
+  const { id } = app.board.ticket(APP, 5)!.jobs[0]!;
+  press({ kind: "followup", job: id, index: 0 });
+  await settle();
+  expect([...github.issues.values()].at(-1)).toMatchObject({ title: "Slow query", body: expect.stringContaining("In db.ts") });
+  expect(() => press({ kind: "followup", job: id, index: 0 })).toThrow("filed already");
+  expect(() => press({ kind: "followup", job: id, index: 5 })).toThrow();
+  expect(github.issues.size).toBe(4);
+});
+
+test("an issue GitHub leaves open after a merge is closed once", async () => {
+  github.addPr(APP, 50, "bellhop/issue-5-x");
+  await app.pollOnce();
+  github.addPr(APP, 50, "bellhop/issue-5-x", { state: "closed", merged_at: new Date(now).toISOString() });
+  await app.pollOnce();
+  expect(github.issues.get(`${APP}#5`)!.closed).toBeFalsy();
+  await app.pollOnce();
+  expect(github.issues.get(`${APP}#5`)!.closed).toBe(true);
+  github.issues.get(`${APP}#5`)!.closed = false; // I open it again
+  await app.pollOnce();
+  await app.pollOnce();
+  expect(github.issues.get(`${APP}#5`)!.closed).toBe(false);
+});
 
 test("stop kills a running job, and what it returns later is ignored", async () => {
   let killed = false;

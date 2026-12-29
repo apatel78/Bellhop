@@ -25,8 +25,6 @@ export interface AppOptions {
   dataDir: string;
   /** Does the work of a job. Must stop and reject soon after the signal fires. */
   runJob: (job: Job, signal: AbortSignal, context: JobContext) => Promise<JobResult>;
-  /** Whether runJob can do builds and fixes yet */
-  builds: boolean;
   redact: Redact;
   log: Log;
   now?: () => number;
@@ -49,7 +47,7 @@ export class App {
   readonly board: Board;
 
   constructor(options: AppOptions) {
-    const { config, github, dataDir, runJob, builds, redact, log } = options;
+    const { config, github, dataDir, runJob, redact, log } = options;
     this.#o = options;
     this.#now = options.now ?? Date.now;
     const now = this.#now;
@@ -83,6 +81,10 @@ export class App {
       runJob: (job, signal) =>
         runJob(job, signal, {
           messages: this.queue.messages(this.queue.siblings(job)),
+          ticket: job.repo !== null && job.issue !== null ? tickets.get(job.repo, job.issue) : undefined,
+          lastFailure: job.kind === "fix" ? this.queue.lastFailure(job) : undefined,
+          onStep: (name, state) => this.queue.step(job.id, name, state),
+          onCheck: (check) => this.queue.saveCheck(job.id, check),
           onLimit: (limit) => {
             this.queue.setService("claude_limit", JSON.stringify({ ...limit, at: new Date(now()).toISOString() }));
             changed();
@@ -90,7 +92,7 @@ export class App {
         }),
     });
 
-    const tickets = new Tickets({ db, config, queue: this.queue, builds, now, onChange: changed });
+    const tickets = new Tickets({ db, config, queue: this.queue, now, onChange: changed });
     this.#outbox = new Outbox({
       db,
       github,
@@ -111,7 +113,6 @@ export class App {
       queue: this.queue,
       tickets,
       outbox: this.#outbox,
-      builds,
       now,
       onChange: () => {
         changed();
@@ -126,7 +127,6 @@ export class App {
       problems: () => [...this.#sync.problems.values()],
       tokenExpiresAt: () => github.tokenExpiresAt(),
       logFolder: join(dataDir, "logs"),
-      builds,
       now,
     });
     this.queue.recover();

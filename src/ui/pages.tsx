@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AskPage, Board, Card, Size, TicketPage } from "../api/types.ts";
 import { useServer } from "./api.ts";
-import { Link, Loading, Out, Problem, Tag, Text, Unreachable, useAct } from "./parts.tsx";
+import { Link, Loading, Out, Problem, Tag, Text, Unreachable, useAct, useDraft } from "./parts.tsx";
 import { Reply, Thread } from "./thread.tsx";
 import { isActive, pauseText, shortRepo, SIZES, STAGES } from "./words.ts";
 
@@ -132,16 +132,11 @@ export function Ticket({ repo, issue }: { repo: string; issue: number }) {
         <Thread jobs={page.jobs} messages={page.messages} can={can} limits={board.limits} />
 
         {can.includes("ready") && <SizePicker card={card} onPick={(size) => send({ kind: "ready", repo, issue, size })} busy={busy} />}
-        {can.includes("build") && <BuildBox key={card.size} card={card} board={board} />}
+        {!answering && (can.includes("build") || can.includes("retry")) && <BuildBox key={`${card.size} ${job?.id}`} card={card} board={board} />}
         <div className="chips">
           {can.includes("stop") && (
             <button className="chip" disabled={busy} onClick={() => send({ kind: "stop", job: job!.id })}>
               Stop
-            </button>
-          )}
-          {can.includes("retry") && !answering && (
-            <button className="chip on" disabled={busy} onClick={() => send({ kind: "retry", job: job!.id })}>
-              Try again
             </button>
           )}
           {can.includes("unready") && (
@@ -151,9 +146,6 @@ export function Ticket({ repo, issue }: { repo: string; issue: number }) {
           )}
         </div>
         <Problem>{refused}</Problem>
-        {!board.builds && (card.stage === "planning" || card.stage === "ready") && (
-          <p className="none">Planning chats and building are not part of this version yet.</p>
-        )}
       </main>
       {(answering || can.includes("fix")) && (
         <footer className="composer">
@@ -191,15 +183,30 @@ function SizePicker({ card, onPick, busy }: { card: Card; onPick: (size: Size) =
   );
 }
 
+/** Starts a build, or another try at the last job. */
 function BuildBox({ card, board }: { card: Card; board: Board }) {
   const { busy, error, send } = useAct();
   const usual = board.models[card.size ?? "medium"];
   const [model, setModel] = useState(usual);
+  const [text, setText] = useDraft(`build-${card.repo}-${card.issue}`);
+  const again = card.can.includes("retry");
+  const start = async () => {
+    const more = { model, ...(text.trim() ? { text } : {}) };
+    const sent = await send(again ? { kind: "retry", job: card.job!.id, ...more } : { kind: "build", repo: card.repo, issue: card.issue, ...more });
+    if (sent) setText("");
+  };
   return (
-    <section className="card" aria-label="Build">
+    <section className="card" aria-label={again ? "Try again" : "Build"}>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={card.can.includes("approve") ? "Say what to do, or allow the text above" : "Anything to add? (optional)"}
+        aria-label="Anything to add?"
+        rows={Math.min(6, Math.max(1, text.split("\n").length))}
+      />
       <div className="row">
-        <button className="chip on big" disabled={busy} onClick={() => send({ kind: "build", repo: card.repo, issue: card.issue, model })}>
-          Build
+        <button className="chip on big" disabled={busy} onClick={start}>
+          {again ? "Try again" : "Build"}
         </button>
         <label className="model">
           with{" "}

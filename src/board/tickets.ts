@@ -3,7 +3,7 @@ import type { Can, Card, JobView, PullView, Stage } from "../api/types.js";
 import type { Config } from "../config/config.js";
 import type { Issue, PullRequest, User } from "../github/client.js";
 import type { Db } from "../queue/db.js";
-import type { Job, Queue, Size } from "../queue/queue.js";
+import type { FollowUp, Job, Queue, Size } from "../queue/queue.js";
 import { applyLabels, READY, SIZES, sizeLabel, type LabelChange } from "./outbox.js";
 
 const MERGED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
@@ -52,8 +52,6 @@ export interface TicketsOptions {
   db: Db;
   config: Config;
   queue: Queue;
-  /** What this version of Bellhop can do */
-  builds: boolean;
   now: () => number;
   onChange: () => void;
 }
@@ -122,6 +120,23 @@ export class Tickets {
       .prepare<[string], { number: number }>("SELECT number FROM pulls WHERE repo = ? AND state = 'open'")
       .all(repo)
       .map((row) => row.number);
+  }
+
+  /**
+   * Issues still open after their pull request merged. GitHub closes them only when it merged into the default branch.
+   * Each is returned once, so one the owner opens again stays open. Call it right after reading the open issues.
+   */
+  leftOpenByMerge(repo: string): number[] {
+    return this.#db.transaction(() => {
+      const found = this.#db
+        .prepare<[string], { issue: number }>(
+          `SELECT DISTINCT p.issue FROM pulls p JOIN tickets t ON t.repo = p.repo AND t.issue = p.issue
+           WHERE p.repo = ? AND p.state = 'merged' AND p.issue_settled = 0 AND t.open = 1`,
+        )
+        .all(repo);
+      this.#db.prepare("UPDATE pulls SET issue_settled = 1 WHERE repo = ? AND state = 'merged'").run(repo);
+      return found.map((row) => row.issue);
+    })();
   }
 
   approve(repo: string, issue: number, hash: string): void {
@@ -195,8 +210,7 @@ export class Tickets {
     if (stage === "merged" || !ticket.open) return can;
     if (stage === "planning") can.push("ready");
     if (stage === "ready") can.push("ready", "unready");
-    if (this.#o.builds && stage !== "pr") can.push("build");
-    if (this.#o.builds && stage === "pr") can.push("fix");
+    can.push(stage === "pr" ? "fix" : "build");
     // Another try at a build makes no sense while its pull request is open.
     if (job && !(job.kind === "build" && pr?.state === "open")) can.push(...jobCan(job));
     return can;
@@ -297,6 +311,7 @@ export function jobView(job: Job): JobView {
     startedAt: job.started_at,
     finishedAt: job.finished_at,
     requeueAt: job.requeue_at,
+    followUps: (JSON.parse(job.follow_ups) as FollowUp[]).map(({ title, body, filed }) => ({ title, body, filed: filed ?? false })),
   };
 }
 

@@ -1,4 +1,4 @@
-import type { AskCard, AskPage, Board as BoardView, LogPage, MessageView, TicketPage } from "../api/types.js";
+import type { AskCard, AskPage, Board as BoardView, JobView, LogPage, MessageView, TicketPage } from "../api/types.js";
 import type { Config } from "../config/config.js";
 import type { Job, Message, Queue } from "../queue/queue.js";
 import { readLog } from "../runner/job-log.js";
@@ -17,7 +17,6 @@ export interface BoardOptions {
   problems: () => string[];
   tokenExpiresAt: () => string | undefined;
   logFolder: string;
-  builds: boolean;
   now: () => number;
 }
 
@@ -41,7 +40,7 @@ export class Board {
   }
 
   board(): BoardView {
-    const { config, queue, tickets, outbox, builds } = this.#o;
+    const { config, queue, tickets, outbox } = this.#o;
     const { small, medium, large, ask } = config.models;
     const limit = queue.getService("claude_limit");
     return {
@@ -53,7 +52,6 @@ export class Board {
       pause: queue.pause() ?? null,
       limit: limit ? (JSON.parse(limit) as BoardView["limit"]) : null,
       problems: [...this.#o.problems(), ...this.#tokenWarning()],
-      builds,
       models: { small, medium, large, ask, choices: modelChoices(config) },
       limits: { turns: config.max_turns, minutes: config.job_timeout_minutes },
       tickets: tickets.cards(),
@@ -77,8 +75,31 @@ export class Board {
       body: ticket.body,
       textHash: ticket.textHash,
       messages: queue.messages(jobs).map(messageView),
-      jobs: jobs.map(jobView),
+      jobs: this.#withSteps(jobs),
     };
+  }
+
+  #withSteps(jobs: Job[]): JobView[] {
+    const { queue } = this.#o;
+    const steps = queue.steps(jobs);
+    return jobs.map((job) => {
+      const check = queue.check(job.id);
+      return {
+        ...jobView(job),
+        steps: steps
+          .filter((step) => step.job_id === job.id)
+          .map(({ name, state, started_at, finished_at }) => ({ name, state, startedAt: started_at, finishedAt: finished_at })),
+        check: check && {
+          command: check.command,
+          exitCode: check.exit_code,
+          seconds: check.seconds,
+          passed: check.passed,
+          failed: check.failed,
+          skipped: check.skipped,
+          output: check.output_tail,
+        },
+      };
+    });
   }
 
   ask(id: number): AskPage | undefined {

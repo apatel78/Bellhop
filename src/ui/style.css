@@ -136,3 +136,22 @@ textarea::placeholder { color: #85776c; }
   .column, .column.shown { display: flex; flex-direction: column; gap: 8px; background: #efe6d5; border-radius: 16px; padding: 10px; min-height: 160px; }
   .column h2 { display: flex; margin: 2px 2px 2px; }
 }
+
+/* Builds */
+.steps { list-style: none; margin: 8px 0; padding: 0; font-size: 13.5px; }
+.steps li { display: flex; gap: 8px; padding: 2px 0; color: var(--soft); }
+.steps li > span { width: 1em; text-align: center; font-weight: 700; }
+.steps li.done > span { color: #216b35; }
+.steps li.failed, .steps li.failed > span { color: #a12626; }
+.steps li.running { color: inherit; font-weight: 600; }
+.steps time { margin-left: auto; font: 12px var(--mono); }
+.checks { margin: 8px 0; }
+.checks code { font: 13px var(--mono); overflow-wrap: anywhere; }
+.follow-up { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.follow-up details { flex: 1; min-width: 0; }
+.follow-up summary { cursor: pointer; padding: 6px 0; }
+section.card > textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+.checks .log { white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer .chip { white-space: nowrap; flex: none; }
+.composer select { flex: 0 1 auto; min-width: 0; }
+@media (max-width: 420px) { .composer .row .chip { padding-inline: 11px; } }

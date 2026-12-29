@@ -2,7 +2,9 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../config/config.js";
 import type { Log, Redact } from "../log.js";
-import type { Job, JobResult, Message } from "../queue/queue.js";
+import type { GitHub } from "../github/client.js";
+import type { Check, Job, JobResult, Message, StepName, StepState } from "../queue/queue.js";
+import { Builder } from "./build.js";
 import { answerSchema, claudeCommand, ClaudeStream, type PlanLimit } from "./claude.js";
 import type { Containers } from "./containers.js";
 import { JobLog } from "./job-log.js";
@@ -16,6 +18,7 @@ export interface RunnerOptions {
   config: Config;
   containers: Containers;
   repos: Repos;
+  github: GitHub;
   dataDir: string;
   claudeToken: string;
   redact: Redact;
@@ -27,22 +30,30 @@ export interface RunnerOptions {
 export interface JobContext {
   /** Everything said in the job's conversation, oldest first */
   messages: Message[];
+  /** The ticket as it is now, for a job that belongs to one */
+  ticket?: { title: string; body: string; approved: boolean } | undefined;
+  /** For a fix: what the last check said, if it failed */
+  lastFailure?: string | undefined;
   onLimit: (limit: PlanLimit) => void;
+  onStep: (name: StepName, state: StepState) => void;
+  onCheck: (check: Check) => void;
 }
 
 /** Does the work of a job in containers. */
 export class Runner {
   readonly #o: RunnerOptions;
   readonly #now: () => number;
+  readonly #builder: Builder;
 
   constructor(options: RunnerOptions) {
     this.#o = options;
     this.#now = options.now ?? Date.now;
+    this.#builder = new Builder({ ...options, now: this.#now });
   }
 
   async run(job: Job, stop: AbortSignal, context: JobContext): Promise<JobResult> {
-    if (job.kind !== "run") {
-      // Build steps 5 to 7 bring the others.
+    if (job.kind === "plan" || job.kind === "review") {
+      // Build steps 6 and 7 bring these.
       return { state: "blocked", code: "NOT_BUILT_YET", summary: `This version of Bellhop cannot do ${job.kind} jobs yet.` };
     }
 
@@ -53,7 +64,10 @@ export class Runner {
     log.add("claim", `job ${job.id}`);
     rmSync(folder, { recursive: true, force: true });
     try {
-      return await this.#answer(job, folder, log, context, AbortSignal.any([stop, deadline]));
+      const signal = AbortSignal.any([stop, deadline]);
+      return job.kind === "run"
+        ? await this.#answer(job, folder, log, context, signal)
+        : await this.#builder.run(job, folder, log, context, signal);
     } catch (error) {
       if (stop.aborted) {
         log.add("stop", "stopped");

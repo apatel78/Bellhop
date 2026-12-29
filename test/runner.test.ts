@@ -7,6 +7,8 @@ import type { Job, Message } from "../src/queue/queue.js";
 import type { ContainerRun } from "../src/runner/containers.js";
 import { pruneLogs } from "../src/runner/job-log.js";
 import { Runner } from "../src/runner/runner.js";
+import type { Repos } from "../src/runner/repos.js";
+import { FakeGitHub } from "./fake-github.js";
 import { testConfig } from "./helpers.js";
 
 const answer = { outcome: "done", summary: "Because.", question: "", options: [], commit_title: "", follow_ups: [] };
@@ -44,8 +46,10 @@ function run(job: Partial<Job> = {}, stop = new AbortController().signal, messag
           mkdirSync(dirname(join(folder, name)), { recursive: true });
           writeFileSync(join(folder, name), text);
         }
+        return "abc";
       },
-    },
+    } as Partial<Repos> as Repos,
+    github: new FakeGitHub(),
     dataDir: dir,
     claudeToken: "CLAUDE-TOKEN",
     redact: createRedactor(["CLAUDE-TOKEN"]),
@@ -60,7 +64,7 @@ function run(job: Partial<Job> = {}, stop = new AbortController().signal, messag
       },
     },
   });
-  return runner.run({ id: 1, kind: "run", repo: null, issue: null, model: "opus", ...job } as Job, stop, { messages, onLimit: () => {} });
+  return runner.run({ id: 1, kind: "run", repo: null, issue: null, model: "opus", ...job } as Job, stop, { messages, onLimit: () => {}, onStep: () => {}, onCheck: () => {} });
 }
 
 const log = () =>
@@ -162,7 +166,7 @@ test("a job past the time limit fails", async () => {
 });
 
 test("kinds that are not built yet say so", async () => {
-  expect(await run({ kind: "build" })).toMatchObject({ state: "blocked", code: "NOT_BUILT_YET" });
+  expect(await run({ kind: "plan" })).toMatchObject({ state: "blocked", code: "NOT_BUILT_YET" });
   expect(ran).toEqual([]);
 });
 

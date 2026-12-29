@@ -5,14 +5,25 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseConfig } from "../dist/config/config.js";
+import type { Job } from "../dist/queue/queue.js";
 import { DockerContainers } from "../dist/runner/containers.js";
+import { GitRepos } from "../dist/runner/repos.js";
+import { Runner } from "../dist/runner/runner.js";
+import { FakeGitHub } from "../test/fake-github.ts";
 
 // Answers with what it can see. "hang" in the prompt makes it run until killed.
 const PRETEND_CLAUDE = `#!/usr/bin/env node
 const { execSync } = require("node:child_process");
 const sh = (c) => { try { return execSync(c, { encoding: "utf8", stdio: "pipe" }).trim(); } catch { return "no"; } };
 const prompt = require("node:fs").readFileSync(0, "utf8");
-if (prompt.includes("hang")) { console.log("started"); setInterval(() => {}, 1000); }
+if (prompt.includes("# Ticket")) {
+  require("node:fs").writeFileSync("made-by-claude.txt", "hello");
+  const git = sh("git add -A && git commit -qm made && git log -1 --format=%ae");
+  const structured_output = { outcome: "done", summary: "By " + git, question: "", options: [], commit_title: "Make it", follow_ups: [] };
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, num_turns: 1, structured_output }));
+}
+else if (prompt.includes("hang")) { console.log("started"); setInterval(() => {}, 1000); }
 else console.log(JSON.stringify({
   prompt, args: process.argv.slice(2), env: Object.keys(process.env), token: process.env.CLAUDE_CODE_OAUTH_TOKEN,
   user: sh("id -u"), cwd: process.cwd(), wrote: sh("touch /work/made && echo yes"), dns: sh("getent hosts github.com"),
@@ -47,6 +58,15 @@ try {
   process.env.GITHUB_TOKEN = "github-secret";
   await containers.prepare([image]);
 
+  // A stand-in for GitHub: a repo in a folder
+  const origin = join(root, "origin");
+  mkdirSync(origin);
+  writeFileSync(join(origin, "README.md"), "hi");
+  const git = (...args: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-qm", "first");
+
   // Each check has its own container, so they run together.
   await Promise.all([
     check("a job sees its prompt, its token and its limits, and nothing of Bellhop's", async () => {
@@ -66,6 +86,25 @@ try {
       assert.match(seen.caps, /\t0+$/);
       assert.notEqual(seen.dns, "no");
       for (const tool of [seen.git, seen.python, seen.make]) assert.notEqual(tool, "no");
+    }),
+    check("a build goes from ticket to pull request, with its checks", async () => {
+      const github = new FakeGitHub();
+      const config = parseConfig(`
+owner_login: owner
+repos: [{ full_name: owner/app, base: main, setup: "mkdir -p node_modules && echo ok > node_modules/x && echo node_modules > .git/info/exclude", check: "cat made-by-claude.txt node_modules/x", image: ${image} }]
+ui: { host: a.example.ts.net, tailscale_login: a, display_name: a }`);
+      const runner = new Runner({
+        config, containers, github, dataDir: root, claudeToken: "pretend-token", redact: (text: string) => text, log: console.error,
+        repos: new GitRepos(root, "github-secret", ["pretend-token"], { url: () => origin }),
+      });
+      const job = { id: process.pid, kind: "build", repo: "owner/app", issue: 5, title: "Make a file", model: "sonnet" } as Job;
+      const result = await runner.run(job, never, {
+        messages: [], ticket: { title: "Make a file", body: "", approved: true }, onLimit() {}, onStep() {}, onCheck() {},
+      });
+      assert.equal(result.code, "OK", JSON.stringify(result));
+      assert.match(result.summary!, /By 42\+owner@users\.noreply\.github\.com/);
+      assert.equal(git("diff", "--name-only", "main", "bellhop/issue-5-make-a-file").trim(), "made-by-claude.txt");
+      assert.equal(github.prs.size, 1);
     }),
     check("stopping a job kills its container", async () => {
       const stop = new AbortController();

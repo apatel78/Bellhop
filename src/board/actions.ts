@@ -32,6 +32,7 @@ const actionSchema: z.ZodType<Action> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("answer"), job, text }),
   z.strictObject({ kind: z.literal("retry"), job, text: optionalText, model }),
   z.strictObject({ kind: z.literal("stop"), job }),
+  z.strictObject({ kind: z.literal("followup"), job, index: z.int().min(0).max(9) }),
   z.strictObject({ kind: z.literal("pause") }),
   z.strictObject({ kind: z.literal("resume") }),
   z.strictObject({ kind: z.literal("dismiss"), filing: z.int().positive() }),
@@ -46,7 +47,6 @@ export interface ActionsOptions {
   queue: Queue;
   tickets: Tickets;
   outbox: Outbox;
-  builds: boolean;
   now: () => number;
   onChange: () => void;
 }
@@ -127,6 +127,13 @@ export class Actions {
         if (!queue.stop(action.job)) throw new Refusal("That job is not queued or running any more.");
         return {};
       }
+      case "followup": {
+        const repo = queue.get(action.job)?.repo;
+        if (!repo) throw new Refusal("There is no such job.");
+        const found = queue.takeFollowUp(action.job, action.index);
+        if (!found) throw new Refusal("That one is filed already.");
+        return this.#newTicket({ kind: "ticket", repo, text: `${found.title.replace(/\s+/g, " ").trim()}\n${found.body}` });
+      }
       case "pause":
         queue.pauseByOwner();
         return {};
@@ -145,7 +152,6 @@ export class Actions {
 
   #newTicket(action: Extract<Action, { kind: "ticket" }>): ActionResult {
     this.#checkRepo(action.repo);
-    if (action.then === "build") this.#checkBuilds();
     const [first = "", ...rest] = action.text.split(/\r?\n/);
     const long = first.length > MAX_TITLE;
     this.#o.outbox.addTicket(action.repo, {
@@ -182,7 +188,6 @@ export class Actions {
 
   #build(ticket: Ticket, options: { text?: string; model?: string }): void {
     const { queue, tickets } = this.#o;
-    this.#checkBuilds();
     const { stage, job: last, pr } = tickets.card(ticket);
     if (!ticket.open) throw new Refusal("That ticket is closed.");
     if (last && (last.state === "queued" || last.state === "running")) throw new Refusal(`This ticket already has a ${last.state} job.`);
@@ -193,7 +198,6 @@ export class Actions {
 
   #fix(ticket: Ticket, notes: string): void {
     const { queue, tickets, config } = this.#o;
-    this.#checkBuilds();
     const last = queue.forTicket(ticket.repo, ticket.issue).at(-1);
     if (last && isActive(last)) throw new Refusal(`This ticket already has a ${last.state} job.`);
     const pr = tickets.pull(ticket.repo, ticket.issue);
@@ -240,7 +244,6 @@ export class Actions {
       depends_on: old.code === "DEPENDENCY_DROPPED" ? "[]" : old.depends_on,
     };
     if (old.issue !== null) {
-      this.#checkBuilds();
       const ticket = this.#ticket(old.repo!, old.issue);
       const pr = tickets.pull(old.repo!, old.issue);
       if (old.kind === "build" && pr?.state === "open") throw new Refusal(`PR #${pr.number} is already open for this ticket.`);
@@ -266,10 +269,6 @@ export class Actions {
 
   #checkRepo(repo: string): void {
     if (!this.#o.config.repos.some((r) => r.full_name === repo)) throw new Refusal("That repo is not on Bellhop's list.");
-  }
-
-  #checkBuilds(): void {
-    if (!this.#o.builds) throw new Refusal("This version of Bellhop cannot build yet.");
   }
 
   #model(chosen: string | undefined, size: Size | null): string {

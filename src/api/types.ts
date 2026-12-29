@@ -22,6 +22,29 @@ export interface JobView {
   finishedAt: string | null;
   /** When it starts again by itself after the usage limit */
   requeueAt: string | null;
+  /** Problems outside the ticket that Claude noticed */
+  followUps: { title: string; body: string; filed: boolean }[];
+  /** On a ticket's own page only */
+  steps?: StepView[];
+  check?: CheckView | undefined;
+}
+
+export interface StepView {
+  name: "clone" | "branch" | "setup" | "claude" | "check" | "pr";
+  state: "running" | "done" | "failed";
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface CheckView {
+  command: string;
+  exitCode: number;
+  seconds: number;
+  passed: number | null;
+  failed: number | null;
+  skipped: number | null;
+  /** The tests that failed, or else the end of the output */
+  output: string;
 }
 
 export interface PullView {
@@ -76,8 +99,6 @@ export interface Board {
   limit: { status: string; window: string | null; used: number | null; resetsAt: string | null; at: string } | null;
   /** Things that are wrong and not about one ticket */
   problems: string[];
-  /** False while this version of Bellhop cannot do it yet */
-  builds: boolean;
   models: { small: string; medium: string; large: string; ask: string; choices: string[] };
   limits: { turns: number; minutes: number };
   tickets: Card[];
@@ -127,6 +148,7 @@ export type Action =
   | { kind: "answer"; job: number; text: string }
   | { kind: "retry"; job: number; text?: string; model?: string }
   | { kind: "stop"; job: number }
+  | { kind: "followup"; job: number; index: number }
   | { kind: "pause" }
   | { kind: "resume" }
   | { kind: "dismiss"; filing: number };

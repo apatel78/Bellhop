@@ -36,6 +36,8 @@ export interface Job {
   options: string;
   /** JSON list of issue numbers */
   filed_issues: string;
+  /** JSON list of FollowUp */
+  follow_ups: string;
   fix_round: number | null;
   turns: number | null;
   input_tokens: number | null;
@@ -62,6 +64,7 @@ export type JobResult = { state: FinalState; code: string } & Partial<
     | "question"
     | "options"
     | "filed_issues"
+    | "follow_ups"
     | "branch"
     | "pr_url"
     | "turns"
@@ -72,6 +75,35 @@ export type JobResult = { state: FinalState; code: string } & Partial<
     /** USAGE_LIMIT only: when the limit resets */
     resumeAt?: string;
   };
+
+/** A problem outside the ticket that Claude noticed. */
+export interface FollowUp {
+  title: string;
+  body: string;
+  filed?: boolean;
+}
+
+export type StepName = "clone" | "branch" | "setup" | "claude" | "check" | "pr";
+export type StepState = "running" | "done" | "failed";
+
+export interface Step {
+  job_id: number;
+  name: StepName;
+  state: StepState;
+  started_at: string;
+  finished_at: string | null;
+}
+
+/** What the repo's own check command said. */
+export interface Check {
+  command: string;
+  exit_code: number;
+  seconds: number;
+  passed: number | null;
+  failed: number | null;
+  skipped: number | null;
+  output_tail: string;
+}
 
 export interface Message {
   id: number;
@@ -149,6 +181,58 @@ export class Queue {
     return this.#db
       .prepare<[string], Message>("SELECT * FROM messages WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY id")
       .all(JSON.stringify(jobs.map((job) => job.id)));
+  }
+
+  /** The steps each job went through, in order. */
+  steps(jobs: Job[]): Step[] {
+    return this.#db
+      .prepare<[string], Step>("SELECT * FROM stages WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
+      .all(JSON.stringify(jobs.map((job) => job.id)));
+  }
+
+  step(jobId: number, name: StepName, state: StepState): void {
+    if (this.get(jobId)?.state !== "running") return;
+    if (state === "running") {
+      this.#db
+        .prepare("INSERT OR REPLACE INTO stages (job_id, name, state, started_at) VALUES (?, ?, 'running', ?)")
+        .run(jobId, name, this.#at());
+    } else {
+      this.#db
+        .prepare("UPDATE stages SET state = ?, finished_at = ? WHERE job_id = ? AND name = ?")
+        .run(state, this.#at(), jobId, name);
+    }
+    this.#o.onChange?.();
+  }
+
+  check(jobId: number): Check | undefined {
+    return this.#db.prepare<[number], Check>("SELECT * FROM checks WHERE job_id = ?").get(jobId);
+  }
+
+  saveCheck(jobId: number, check: Check): void {
+    this.#db
+      .prepare(
+        `INSERT OR REPLACE INTO checks (job_id, command, exit_code, seconds, passed, failed, skipped, output_tail)
+         VALUES (@job_id, @command, @exit_code, @seconds, @passed, @failed, @skipped, @output_tail)`,
+      )
+      .run({ ...check, job_id: jobId, command: this.#o.redact(check.command), output_tail: this.#o.redact(check.output_tail) });
+    this.#o.onChange?.();
+  }
+
+  /** What the newest check on the same ticket said, if it failed. */
+  lastFailure(job: Job): string | undefined {
+    const check = this.siblings(job).map((j) => this.check(j.id)).findLast(Boolean);
+    return check && check.exit_code !== 0 ? `${check.command} ended with exit code ${check.exit_code}:\n${check.output_tail}` : undefined;
+  }
+
+  /** Takes a follow-up to file it. Returns undefined if there is none, or it was filed before. */
+  takeFollowUp(jobId: number, index: number): FollowUp | undefined {
+    const job = this.get(jobId);
+    const all = JSON.parse(job?.follow_ups ?? "[]") as FollowUp[];
+    const found = all[index];
+    if (!found || found.filed) return undefined;
+    all[index] = { ...found, filed: true };
+    this.#update(jobId, { follow_ups: JSON.stringify(all) });
+    return found;
   }
 
   add(job: NewJob): Job {
@@ -384,6 +468,11 @@ export class Queue {
     if (summary) changes.summary = this.#o.redact(summary);
     if (question) changes.question = this.#o.redact(question);
     if (result.options) changes.options = this.#o.redact(result.options);
+    if (result.follow_ups) changes.follow_ups = this.#o.redact(result.follow_ups);
+    // Whatever step it was in did not get done.
+    this.#db
+      .prepare("UPDATE stages SET state = 'failed', finished_at = ? WHERE job_id = ? AND state = 'running'")
+      .run(this.#at(), id);
     const text = [summary, question].filter(Boolean).join("\n\n");
     if (text) this.#say(id, "bellhop", text);
     return this.#update(id, { ...changes, finished_at: this.#at() });

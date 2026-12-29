@@ -17,6 +17,9 @@ export interface Issue {
 
 export interface PullRequest {
   number: number;
+  node_id: string;
+  title: string;
+  body: string | null;
   state: string;
   draft?: boolean;
   html_url: string;
@@ -31,6 +34,15 @@ export interface NewIssue {
   labels: string[];
 }
 
+export interface NewPullRequest {
+  title: string;
+  body: string;
+  /** The branch with the work */
+  head: string;
+  base: string;
+  draft: boolean;
+}
+
 export interface GitHub {
   /** Open issues, oldest first. GitHub lists pull requests here too. */
   listOpenIssues(repo: string): Promise<Issue[]>;
@@ -41,6 +53,12 @@ export interface GitHub {
   createLabel(repo: string, name: string, color: string): Promise<void>;
   addLabels(repo: string, issue: number, names: string[]): Promise<void>;
   removeLabel(repo: string, issue: number, name: string): Promise<void>;
+  closeIssue(repo: string, issue: number): Promise<void>;
+  createPullRequest(repo: string, pr: NewPullRequest): Promise<PullRequest>;
+  updatePullRequest(repo: string, number: number, change: { title: string; body: string }): Promise<void>;
+  /** Turns a pull request into a draft, or marks a draft as ready. */
+  setDraft(pr: PullRequest, draft: boolean): Promise<void>;
+  getUserId(login: string): Promise<number>;
   /** When the token stops working, once GitHub has said so. */
   tokenExpiresAt(): string | undefined;
 }
@@ -122,6 +140,30 @@ export class GitHubClient implements GitHub {
 
   async removeLabel(repo: string, issue: number, name: string) {
     await this.#write(`DELETE /repos/${repo}/issues/${issue}/labels/${encodeURIComponent(name)}`);
+  }
+
+  async closeIssue(repo: string, issue: number) {
+    await this.#write(`PATCH /repos/${repo}/issues/${issue}`, { state: "closed", state_reason: "completed" });
+  }
+
+  async createPullRequest(repo: string, pr: NewPullRequest) {
+    return (await this.#write(`POST /repos/${repo}/pulls`, { ...pr })) as PullRequest;
+  }
+
+  async updatePullRequest(repo: string, number: number, change: { title: string; body: string }) {
+    await this.#write(`PATCH /repos/${repo}/pulls/${number}`, change);
+  }
+
+  async setDraft(pr: PullRequest, draft: boolean) {
+    // Only GitHub's GraphQL API can do this. It answers 200 even when it refuses.
+    const name = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+    const query = `mutation($id: ID!) { ${name}(input: { pullRequestId: $id }) { clientMutationId } }`;
+    const reply = (await this.#write("POST /graphql", { query, variables: { id: pr.node_id } })) as { errors?: { message: string }[] };
+    if (reply.errors?.length) throw new Error(`GitHub refused ${name}: ${reply.errors[0]!.message}`);
+  }
+
+  async getUserId(login: string) {
+    return ((await this.#get(`/users/${encodeURIComponent(login)}`)).data as { id: number }).id;
   }
 
   tokenExpiresAt() {

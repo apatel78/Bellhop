@@ -1,4 +1,4 @@
-import type { Card, JobView, Size, Stage } from "../api/types.ts";
+import type { Card, CheckView, JobView, Size, Stage, StepView } from "../api/types.ts";
 
 export const STAGES: { id: Stage; name: string; empty: string }[] = [
   { id: "planning", name: "Planning", empty: "No tickets here. Type one below, or open an issue on GitHub." },
@@ -14,6 +14,24 @@ export const SIZES: { id: Size; name: string; means: string }[] = [
   { id: "medium", name: "Medium", means: "A few files" },
   { id: "large", name: "Large", means: "Several parts of the project" },
 ];
+
+export const STEPS: Record<StepView["name"], string> = {
+  clone: "Copy the repo",
+  branch: "Start a branch",
+  setup: "Set up",
+  claude: "Claude works",
+  check: "Run your checks",
+  pr: "Open the pull request",
+};
+
+export function checkCounts(check: CheckView): string {
+  const counts = [
+    check.failed ? `${check.failed} failed` : "",
+    check.passed ? `${check.passed} passed` : "",
+    check.skipped ? `${check.skipped} skipped` : "",
+  ].filter(Boolean);
+  return counts.join(", ") || (check.exitCode === 0 ? "Passed" : `Failed with exit code ${check.exitCode}`);
+}
 
 export const shortRepo = (repo: string) => repo.split("/")[1]!;
 
@@ -74,6 +92,7 @@ export function cardLine(card: Card): string {
   const { job, pr, stage } = card;
   if (job && isActive(job)) return jobLine(job);
   if (job && stage === "pr" && ["blocked", "failed", "stopped"].includes(job.state)) return jobLine(job);
+  if (stage === "pr" && !pr!.draft && job?.code === "CHECK_FAILED") return `PR #${pr!.number}: the checks fail.`;
   if (stage === "pr") return pr!.draft ? `Draft PR #${pr!.number}: the checks fail.` : `PR #${pr!.number} is ready for you to review.`;
   if (stage === "merged") return `PR #${pr!.number} is merged.`;
   return job ? jobLine(job) : "";

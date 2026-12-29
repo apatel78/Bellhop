@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { Can, JobView, LogPage, MessageView } from "../api/types.ts";
+import type { Can, CheckView, JobView, LogPage, MessageView, StepView } from "../api/types.ts";
 import { get } from "./api.ts";
-import { JobTag, Problem, Text, useAct, useDraft, useTick } from "./parts.tsx";
-import { clock, duration, KINDS } from "./words.ts";
+import { JobTag, Problem, Tag, Text, useAct, useDraft, useTick } from "./parts.tsx";
+import { checkCounts, clock, duration, KINDS, STEPS } from "./words.ts";
 
 const LOG_REFRESH_MS = 2000;
 
@@ -38,6 +38,8 @@ export function Thread({ jobs, messages, can, limits }: { jobs: JobView[]; messa
               </div>
             ))}
             {isLast && can.includes("answer") && job.options.length > 0 && <Options job={job} />}
+            {job.check && <Checks check={job.check} />}
+            <FollowUps job={job} />
             <Progress job={job} minutes={limits.minutes} />
           </div>
         );
@@ -62,6 +64,65 @@ function Options({ job }: { job: JobView }) {
   );
 }
 
+function Checks({ check }: { check: CheckView }) {
+  const ok = check.exitCode === 0;
+  return (
+    <section className="card checks" aria-label="Checks">
+      <div className="row">
+        <code>{check.command}</code>
+        <span className="grow" />
+        <Tag tone={ok ? "green" : "red"}>{ok ? "pass" : "fail"}</Tag>
+      </div>
+      <p className="line">
+        {checkCounts(check)} · {check.seconds}s
+      </p>
+      {!ok && check.output && (
+        <pre className="log" tabIndex={0} aria-label="What the checks said">
+          {check.output}
+        </pre>
+      )}
+    </section>
+  );
+}
+
+function FollowUps({ job }: { job: JobView }) {
+  const { busy, error, send } = useAct();
+  if (job.followUps.length === 0) return null;
+  return (
+    <section className="card" aria-label="Also noticed">
+      <h3>Claude also noticed</h3>
+      {job.followUps.map((found, index) => (
+        <div key={index} className="follow-up">
+          <details>
+            <summary>{found.title}</summary>
+            <Text>{found.body}</Text>
+          </details>
+          <button className="chip" disabled={busy || found.filed} onClick={() => send({ kind: "followup", job: job.id, index })}>
+            {found.filed ? "Filed" : "File it"}
+          </button>
+        </div>
+      ))}
+      <Problem>{error}</Problem>
+    </section>
+  );
+}
+
+const MARKS: Record<StepView["state"], string> = { running: "•", done: "✓", failed: "✕" };
+
+function Steps({ steps }: { steps: StepView[] }) {
+  return (
+    <ol className="steps">
+      {steps.map((step) => (
+        <li key={step.name} className={step.state}>
+          <span aria-label={step.state}>{MARKS[step.state]}</span>
+          {STEPS[step.name]}
+          <time>{duration(step.startedAt, step.finishedAt)}</time>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Progress({ job, minutes }: { job: JobView; minutes: number }) {
   const [open, setOpen] = useState(false);
   const running = job.state === "running";
@@ -83,6 +144,7 @@ function Progress({ job, minutes }: { job: JobView; minutes: number }) {
           </button>
         )}
       </div>
+      {(open || running) && job.steps && job.steps.length > 0 && <Steps steps={job.steps} />}
       {(open || running) && job.startedAt && <Log job={job.id} live={running} />}
     </div>
   );

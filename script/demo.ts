@@ -1,11 +1,12 @@
 // Opens the real app on this computer, with a pretend GitHub, a pretend Claude and a pretend Tailscale.
 // Uses no token, no real repo and no Claude usage. Everything is gone when it stops.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { createAppServer } from "../dist/api/server.js";
 import { App } from "../dist/app.js";
 import { parseConfig } from "../dist/config/config.js";
@@ -51,9 +52,36 @@ for (const args of [["init", "-q", "-b", "main"], ["add", "."], ["-c", "user.nam
 const log = (line: string) => console.log(`  ${line}`);
 const redact = createRedactor([]);
 
-/** Stands in for the container with Claude in it. The rest of the way a question is answered is real. */
+interface Run {
+  command: string[];
+  workDir: string;
+  env: Record<string, string>;
+  stdin: string;
+  onLine: (line: string) => void;
+  signal: AbortSignal;
+}
+
+const run = promisify(execFile);
+const git = (folder: string, env: object, ...args: string[]) =>
+  run(args[0]!, args.slice(1), { cwd: folder, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", ...env } });
+
+/** Stands in for the containers. Everything around them is real, git included. */
 const containers = {
-  async run({ stdin, onLine, signal }: { stdin: string; onLine: (line: string) => void; signal: AbortSignal }) {
+  async run({ command, workDir, env, stdin, onLine, signal }: Run) {
+    if (command.includes("pack")) {
+      const { stdout } = await git(workDir, env, ...command);
+      stdout.split("\n").forEach(onLine);
+      return { exitCode: 0, stderr: "" };
+    }
+    if (command[0] === "sh") {
+      await sleep(2500, undefined, { signal });
+      if (command.at(-1) !== "npm test") return { exitCode: 0, stderr: "" };
+      // The About page is the one whose checks fail, until it has been fixed.
+      const fails = existsSync(join(workDir, "about.md")) && !existsSync(join(workDir, "fixed.md"));
+      if (fails) onLine(" FAIL  test/about.test.ts > the About page > has a photo with a description");
+      onLine(fails ? "      Tests  1 failed | 23 passed (24)" : "      Tests  24 passed (24)");
+      return { exitCode: Number(fails), stderr: "" };
+    }
     const say = (message: object) => onLine(JSON.stringify(message));
     const tool = (name: string, input: object) => say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
     say({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.37, resetsAt: Date.now() / 1000 + 9000 } });
@@ -62,6 +90,27 @@ const containers = {
       tool("Read", { file_path: `/work/${file}` });
     }
     await sleep(1500, undefined, { signal });
+    const usage = { input_tokens: 18400, output_tokens: 620 };
+    if (stdin.includes("# Rules\n\nThis folder is a copy of my repo.\nDo only")) {
+      const file = stdin.includes("# The pull request so far") ? "fixed.md" : stdin.includes("About page") ? "about.md" : "change.md";
+      const asks = stdin.includes("dark mode") && !stdin.includes("\nMe:\n");
+      if (!asks) {
+        tool("Edit", { file_path: `/work/${file}` });
+        writeFileSync(join(workDir, file), "Pretend work\n");
+        await git(workDir, env, "git", "add", file);
+        await git(workDir, env, "git", "commit", "-qm", "work");
+      }
+      const structured_output = {
+        outcome: asks ? "blocked" : "done",
+        summary: asks ? "The app has no theme setting yet." : "This is **pretend work**, since the demo has no real Claude. I changed one file and added a test for it.",
+        question: asks ? "Should dark mode follow the phone's setting, or have its own switch?" : "",
+        options: asks ? ["Follow the phone", "Its own switch"] : [],
+        commit_title: "Do the pretend work",
+        follow_ups: asks || file === "fixed.md" ? [] : [{ title: "Dates are off by a day in some time zones", body: "`src/dates.ts` uses the server's time zone, not the reader's." }],
+      };
+      say({ type: "result", subtype: "success", is_error: false, num_turns: 12, structured_output, usage });
+      return { exitCode: 0, stderr: "" };
+    }
     const answers = stdin.split("\nMe:\n").length - 1;
     const asks = /which|should|best/i.test(stdin) && answers === 1;
     const structured_output = asks
@@ -70,18 +119,18 @@ const containers = {
           outcome: "done", question: "", options: [], commit_title: "", follow_ups: [],
           summary: "This is a **pretend answer**, since the demo has no real Claude.\n\n| Step | Time |\n| --- | --- |\n| Install | 41s |\n| Tests | 38s |\n\n- Cache `node_modules` between runs\n- Run the two slow test files side by side",
         };
-    say({ type: "result", subtype: "success", is_error: false, num_turns: 4, structured_output, usage: { input_tokens: 18400, output_tokens: 620 } });
+    say({ type: "result", subtype: "success", is_error: false, num_turns: 4, structured_output, usage });
     return { exitCode: 0, stderr: "" };
   },
 };
-const repos = new GitRepos(dataDir, "none", { url: () => origin });
-const runner = new Runner({ config, containers, repos, dataDir, claudeToken: "none", redact, log });
+const repos = new GitRepos(dataDir, "none", [], { url: () => origin });
+const runner = new Runner({ config, containers, repos, github, dataDir, claudeToken: "none", redact, log });
 
-const app = new App({ config, github, dataDir, redact, log, builds: false, runJob: (job, signal, context) => runner.run(job, signal, context) });
+const app = new App({ config, github, dataDir, redact, log, runJob: (job, signal, context) => runner.run(job, signal, context) });
 // One pull request gets merged after Bellhop has seen it.
 await app.pollOnce();
 github.addPr(SITE, 4, "bellhop/issue-3-images", { state: "closed", merged_at: new Date().toISOString() });
-github.closeIssue(SITE, 3);
+github.close(SITE, 3);
 const server = createAppServer({
   board: app.board, actions: app.actions, uiFolder: join(import.meta.dirname, "../dist/ui"),
   host: `localhost:${PORT}`, origin: `http://localhost:${PORT}`, login: LOGIN, log,

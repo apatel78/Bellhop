@@ -26,7 +26,7 @@ function commit(text: string) {
   git("commit", "-q", "-m", text);
 }
 
-const repos = () => new GitRepos(dir, "TOKEN", { url: () => origin, waitMs: 1 });
+const repos = () => new GitRepos(dir, "TOKEN", ["CLAUDE-SECRET"], { url: () => origin, waitMs: 1 });
 const read = (folder: string) => readFileSync(join(dir, folder, "file.txt"), "utf8");
 
 test("each copy has the newest commit, and knows nothing about GitHub or the token", async () => {
@@ -47,7 +47,7 @@ test("each copy has the newest commit, and knows nothing about GitHub or the tok
 
 test("a branch or repo that is not there is an error, and a later try starts clean", async () => {
   await expect(repos().clone("owner/app", "nope", join(dir, "a"), never)).rejects.toThrow();
-  const missing = new GitRepos(dir, "TOKEN", { url: () => join(dir, "nothing"), waitMs: 1 });
+  const missing = new GitRepos(dir, "TOKEN", ["CLAUDE-SECRET"], { url: () => join(dir, "nothing"), waitMs: 1 });
   await expect(missing.clone("owner/other", "main", join(dir, "b"), never)).rejects.toThrow();
   expect(existsSync(join(dir, "mirrors", "owner__other.git"))).toBe(false);
 });
