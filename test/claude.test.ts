@@ -18,9 +18,9 @@ const failure = (messages: unknown[]) => {
 const apiError = (result: string) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result });
 
 test("the command is the spec's, and never --bare", () => {
-  const command = claudeCommand(40, answerSchema);
+  const command = claudeCommand("sonnet", 40, answerSchema);
   expect(command.slice(0, -1).join(" ")).toBe(
-    "claude -p --output-format stream-json --verbose --max-turns 40 --permission-mode bypassPermissions --strict-mcp-config --json-schema",
+    "claude -p --model sonnet --output-format stream-json --verbose --max-turns 40 --permission-mode bypassPermissions --strict-mcp-config --json-schema",
   );
   const schema = JSON.parse(command.at(-1)!);
   expect(schema.required).toEqual(["outcome", "summary", "question", "options", "commit_title", "follow_ups"]);
@@ -28,7 +28,7 @@ test("the command is the spec's, and never --bare", () => {
 
 test("takes the last result, and survives lines that are not messages", () => {
   const early = { ...success, structured_output: { ...answer, summary: "Too early" } };
-  expect(finish(["warning: x", "null", "", early, success])).toEqual({ answer, turns: 3 });
+  expect(finish(["warning: x", "null", "", early, success])).toEqual({ answer, used: { turns: 3 } });
 });
 
 test("describes tool use without file contents", () => {
@@ -116,4 +116,19 @@ test.each([
 ])("reads %j", (text, expected) => {
   const at = parseReset(text, NOW);
   expect(at && new Date(at).toISOString()).toBe(expected);
+});
+
+test("counts tokens, and passes on how full the plan is", () => {
+  const limits: unknown[] = [];
+  const stream = new ClaudeStream(() => {}, (limit) => limits.push(limit));
+  const info = { status: "allowed_warning", resetsAt: 1798488000, rateLimitType: "five_hour", utilization: 0.8 };
+  stream.line(JSON.stringify({ type: "rate_limit_event", rate_limit_info: info }));
+  stream.line(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }));
+  const usage = { input_tokens: 10, cache_read_input_tokens: 500, cache_creation_input_tokens: 90, output_tokens: 40 };
+  stream.line(JSON.stringify({ ...success, usage }));
+  expect(stream.finish(answerSchema, 0, NOW)).toMatchObject({ used: { turns: 3, input_tokens: 600, output_tokens: 40 } });
+  expect(limits).toEqual([
+    { status: "allowed_warning", window: "five_hour", used: 0.8, resetsAt: "2026-12-28T20:00:00.000Z" },
+    { status: "allowed", window: null, used: null, resetsAt: null },
+  ]);
 });

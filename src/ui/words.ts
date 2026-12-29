@@ -1,0 +1,103 @@
+import type { Card, JobView, Size, Stage } from "../api/types.ts";
+
+export const STAGES: { id: Stage; name: string; empty: string }[] = [
+  { id: "planning", name: "Planning", empty: "No tickets here. Type one below, or open an issue on GitHub." },
+  { id: "ready", name: "Ready", empty: "Nothing is ready to build. Give a ticket in Planning a size to move it here." },
+  { id: "building", name: "Building", empty: "Nothing is being built." },
+  { id: "reviewing", name: "Reviewing", empty: "Nothing is being reviewed." },
+  { id: "pr", name: "PR open", empty: "No pull requests are waiting for you." },
+  { id: "merged", name: "Merged", empty: "Nothing was merged in the last 7 days." },
+];
+
+export const SIZES: { id: Size; name: string; means: string }[] = [
+  { id: "small", name: "Small", means: "One change you can say in a sentence" },
+  { id: "medium", name: "Medium", means: "A few files" },
+  { id: "large", name: "Large", means: "Several parts of the project" },
+];
+
+export const shortRepo = (repo: string) => repo.split("/")[1]!;
+
+export const isActive = (job: JobView | null) => job?.state === "queued" || job?.state === "running";
+
+const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayAndTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+export function clock(iso: string): string {
+  const date = new Date(iso);
+  return date.toDateString() === new Date().toDateString() ? time.format(date) : dayAndTime.format(date);
+}
+
+export function duration(from: string, to: string | null): string {
+  const seconds = Math.max(0, Math.round(((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export type Tone = "grey" | "blue" | "green" | "amber" | "red";
+
+export function jobTag(job: JobView): { text: string; tone: Tone } {
+  switch (job.state) {
+    case "queued":
+      return { text: "Up next", tone: "grey" };
+    case "running":
+      return { text: "Working", tone: "blue" };
+    case "blocked":
+      if (job.requeueAt) return { text: "Waiting", tone: "grey" };
+      return { text: job.question ? "Question" : "Blocked", tone: "amber" };
+    case "failed":
+      return { text: "Failed", tone: "red" };
+    case "stopped":
+      return { text: "Stopped", tone: "grey" };
+    case "pr_open":
+      return job.code === "CHECK_FAILED" ? { text: "Checks fail", tone: "red" } : { text: "PR open", tone: "green" };
+    case "answered":
+      return { text: "Answered", tone: "green" };
+    case "planned":
+      return { text: "Planned", tone: "green" };
+    case "reviewed":
+      return { text: "Reviewed", tone: "green" };
+  }
+}
+
+/** What to say about a job in one line. */
+export function jobLine(job: JobView): string {
+  if (job.requeueAt) return `Your Claude limit was reached. Starts again at ${clock(job.requeueAt)}.`;
+  if (job.question) return job.question;
+  if (job.state === "queued") return "Waiting its turn.";
+  if (job.state === "running") return `Started ${clock(job.startedAt!)}.`;
+  return job.summary ?? "";
+}
+
+/** The one line on a ticket's card. */
+export function cardLine(card: Card): string {
+  const { job, pr, stage } = card;
+  if (job && isActive(job)) return jobLine(job);
+  if (job && stage === "pr" && ["blocked", "failed", "stopped"].includes(job.state)) return jobLine(job);
+  if (stage === "pr") return pr!.draft ? `Draft PR #${pr!.number}: the checks fail.` : `PR #${pr!.number} is ready for you to review.`;
+  if (stage === "merged") return `PR #${pr!.number} is merged.`;
+  return job ? jobLine(job) : "";
+}
+
+export const KINDS: Record<JobView["kind"], string> = {
+  build: "Build",
+  run: "Question",
+  fix: "Fix",
+  plan: "Plan",
+  review: "Review",
+};
+
+export function pauseText(pause: { reason: string; token?: string; resumeAt?: string }): string {
+  switch (pause.reason) {
+    case "OWNER":
+      return "You paused the queue. Nothing new starts until you resume it.";
+    case "CONFIG":
+      return "The server's config file says paused: true.";
+    case "LOW_DISK":
+      return "The server has under 5 GB of space left. The queue goes on once there is room.";
+    case "AUTH_FAILED":
+      return `${pause.token} refused its token, so nothing can run. Renew it on the server, then restart Bellhop.`;
+    default:
+      return `Your Claude limit was reached. The queue goes on at ${clock(pause.resumeAt!)}.`;
+  }
+}

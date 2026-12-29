@@ -1,5 +1,6 @@
 #!/bin/sh
-# Keeps job containers away from this server, its private network and the cloud metadata service.
+# Keeps job containers away from this server, its private network and the cloud metadata service, and
+# other users of this server away from the app.
 # Run as root, after Docker starts and before Bellhop. Safe to run again.
 #
 # Jobs sit on the Docker network "bellhop-jobs", whose bridge is always called bellhop0.
@@ -33,6 +34,10 @@ if ip6tables -L INPUT >/dev/null 2>&1; then
   first ip6tables INPUT -i "$BRIDGE" -j DROP
   first ip6tables FORWARD -i "$BRIDGE" -j DROP
 fi
+
+# The app trusts the login name it is handed, so on this server only root may talk to it. Tailscale runs as root.
+PORT=$(sed -n 's/^ *port: *\([0-9]*\).*/\1/p' /etc/bellhop/config.yaml 2>/dev/null || true)
+first iptables OUTPUT -o lo -p tcp --dport "${PORT:-8787}" -m owner ! --uid-owner 0 -j REJECT
 
 # /run is emptied at boot, so Bellhop cannot start on a server where this has not run.
 touch "$STAMP"

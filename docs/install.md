@@ -1,0 +1,101 @@
+# Install Bellhop
+
+This puts Bellhop on a free Oracle Cloud server and its app on your phone. Everything here costs $0 on top of your Claude
+subscription.
+
+You need a computer with a terminal for the first setup, and a credit or debit card that Oracle uses to check who you are.
+
+Already have a Linux machine that stays on? With Ubuntu 24.04, 4 GB of memory and 12 GB of free disk, skip step 1.
+
+## 1. Make the server
+
+1. Sign up at [oracle.com/cloud/free](https://www.oracle.com/cloud/free/). Your home region can't be changed later, and free
+   servers only work there. Oracle refuses prepaid and virtual cards. **Don't upgrade to Pay As You Go**: that account can be charged.
+2. In the Oracle console, open the menu, then **Compute**, **Instances**, **Create instance**.
+3. **Change image**: Ubuntu, **Canonical Ubuntu 24.04** (not Minimal).
+4. **Change shape**: **Ampere**, **VM.Standard.A1.Flex**, with **2 OCPUs** and **12 GB** of memory. That is all of the free allowance.
+5. Networking: create a new virtual cloud network and subnet, and keep **Automatically assign public IPv4 address** on.
+6. SSH keys: **Generate a key pair for me**, then **Save private key**.
+7. Leave the boot volume at its default of 50 GB, and select **Create**.
+
+If it says **out of host capacity**, pick another availability domain or try again later.
+
+## 2. Get Tailscale
+
+Tailscale is the private network between your phone and the server.
+
+1. Sign up at [tailscale.com](https://tailscale.com) and choose the **Personal** plan. Don't add a card.
+2. Install the Tailscale app on your phone, sign in and turn it on.
+
+## 3. Make two tokens
+
+Keep both somewhere safe until step 4, then delete that copy.
+
+**GitHub**: on GitHub, open **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**,
+**Generate new token**.
+
+- Expiration: up to 366 days
+- Repository access: **Only select repositories**, then the repos Bellhop may work on
+- Repository permissions: **Contents**, **Issues** and **Pull requests**, each **Read and write**. Nothing else.
+
+**Claude**: on a computer with [Claude Code](https://code.claude.com/docs), run `claude setup-token`, approve it in the browser,
+and copy the token. It starts with `sk-ant-oat` and lasts a year.
+
+Also check that paid extra usage is off in your Claude account. Then jobs wait when you reach a plan limit, and nothing is billed.
+
+## 4. Install
+
+The server's public IP address is on its page in the Oracle console. On your computer, with your own file name and address:
+
+```sh
+chmod 400 ~/Downloads/ssh-key.key
+ssh -i ~/Downloads/ssh-key.key ubuntu@203.0.113.10
+```
+
+Then, on the server:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/apatel78/Bellhop/main/deploy/setup.sh
+sudo bash setup.sh
+```
+
+It shows a link for joining Tailscale, then asks for your tokens, your repos, and the commands that install and test each one.
+Near the end it may show a second link, for turning on HTTPS. Leave Funnel off there, because Funnel makes the app public.
+
+If your connection drops, connect again and run the last command again. It carries on.
+
+## 5. Put it on your phone
+
+1. With Tailscale on, open the address the script printed, such as `https://bellhop.tail1234.ts.net`. The first visit can take a minute.
+2. Add it to your home screen: **Share**, **Add to Home Screen** on an iPhone, or the browser menu on Android.
+3. Ask it something about one of your repos.
+
+## 6. Close the front door
+
+The server no longer needs to be reachable from the internet.
+
+1. In the [Tailscale console](https://console.tailscale.com/admin/machines), open the menu at the end of the server's row and
+   choose **Disable key expiry**. Otherwise the server drops off your network after 180 days.
+2. **Check the new way in first.** On a computer with Tailscale on, run `ssh ubuntu@bellhop`. It may ask you to sign in.
+3. In the Oracle console, open **Networking**, **Virtual cloud networks**, your network, **Security**, and the default security list.
+   Under **Security rules**, remove the ingress rule for TCP port 22.
+
+If you ever lock yourself out, the server's page in the Oracle console has **Console connection**, which works without a network.
+
+## Looking after it
+
+| To | Run on the server |
+| --- | --- |
+| Update Bellhop | `sudo bash /opt/bellhop/deploy/setup.sh` |
+| Type in new tokens, once a year | `sudo bash /opt/bellhop/deploy/setup.sh tokens` |
+| Add a repo or change a setting | `sudo nano /etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
+| See what it is doing | `sudo journalctl -u bellhop -f` |
+
+A new repo also has to be added to the GitHub token, on GitHub.
+
+**Backups.** Bellhop copies its database every night, on the same server. For a copy elsewhere, open your server's boot volume in the
+Oracle console, then **Backups**, **Create boot volume backup**. Five are free. Without one, your tickets and pull requests are still on
+GitHub, and only questions, answers and history are lost.
+
+**If the app stops answering**, check that Tailscale is on, then look at the server in the Oracle console. Oracle may take back a free
+server that has been nearly idle for 7 days. If it does, start again from step 1.

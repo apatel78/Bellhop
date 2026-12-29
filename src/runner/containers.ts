@@ -123,7 +123,7 @@ export class DockerContainers implements Containers {
     const args = [
       ["create", "--rm", "--interactive", "--init", "--pull", "never"],
       ["--name", o.name, "--label", this.#owner],
-      ["--network", NETWORK, "--memory", "8g", "--cpus", "2"],
+      ["--network", NETWORK, "--memory", "6g", "--cpus", "2"],
       ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"],
       ["--mount", `type=bind,source=${o.workDir},target=/work`, "--workdir", "/work"],
       Object.keys(o.env).flatMap((name) => ["--env", name]),

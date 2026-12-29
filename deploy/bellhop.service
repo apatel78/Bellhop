@@ -1,0 +1,26 @@
+[Unit]
+Description=Bellhop
+Wants=network-online.target
+Requires=docker.service bellhop-firewall.service
+After=network-online.target docker.service bellhop-firewall.service
+# Never give up restarting
+StartLimitIntervalSec=0
+
+[Service]
+User=bellhop
+EnvironmentFile=/etc/bellhop/env
+ExecStart=/opt/node24/bin/node /opt/bellhop/dist/main.js
+WorkingDirectory=/var/lib/bellhop
+StateDirectory=bellhop
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

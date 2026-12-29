@@ -1,0 +1,14 @@
+[Unit]
+Description=Firewall rules for Bellhop's job containers
+Requires=docker.service
+After=docker.service
+# Runs again whenever Docker restarts
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /opt/bellhop/deploy/firewall.sh
+
+[Install]
+WantedBy=multi-user.target

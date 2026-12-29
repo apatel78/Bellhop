@@ -1,27 +1,35 @@
 import type { Config } from "../config/config.js";
-import { replyComment, stateComment } from "../report/format.js";
+import type { Redact } from "../log.js";
 import { dayStart } from "../time.js";
 import type { Db } from "./db.js";
 
-export type Kind = "build" | "run" | "fix" | "plan";
-export type FinalState = "pr_open" | "answered" | "planned" | "blocked" | "failed" | "stopped";
+/** "run" is what the app calls Ask. */
+export type Kind = "build" | "run" | "fix" | "plan" | "review";
+export type Size = "small" | "medium" | "large";
+export type FinalState = "pr_open" | "answered" | "planned" | "reviewed" | "blocked" | "failed" | "stopped";
 export type State = "queued" | "running" | FinalState;
 
 export interface Job {
   id: number;
-  repo: string;
-  issue: number;
+  /** null for a question about no repo */
+  repo: string | null;
+  /** null for a question */
+  issue: number | null;
+  /** The first job of the conversation, for a question */
+  ask_id: number | null;
   kind: Kind;
   parent_issue: number | null;
   /** JSON list of issue numbers */
   depends_on: string;
   state: State;
   code: string | null;
-  trigger_id: string;
+  /** What the owner typed for this job */
   notes: string;
+  title: string;
+  model: string | null;
+  size: Size | null;
   branch: string | null;
   pr_url: string | null;
-  pr_state: "open" | "merged" | "closed" | null;
   summary: string | null;
   question: string | null;
   /** JSON list of short answers */
@@ -30,47 +38,72 @@ export interface Job {
   filed_issues: string;
   fix_round: number | null;
   turns: number | null;
-  title: string;
-  command_text: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  reviews_job: number | null;
   not_before: string | null;
+  /** When a job blocked by the usage limit goes back in the queue. */
+  requeue_at: string | null;
+  requeued: 0 | 1;
   created_at: string;
   claimed_at: string | null;
   started_at: string | null;
   finished_at: string | null;
-  status_updated_at: string;
-  /** When a job blocked by the usage limit goes back in the queue. */
-  requeue_at: string | null;
-  requeued: 0 | 1;
 }
 
-export type NewJob = Pick<Job, "repo" | "issue" | "kind" | "trigger_id" | "notes" | "title" | "command_text"> &
-  Partial<Pick<Job, "parent_issue" | "depends_on" | "branch" | "pr_url" | "pr_state" | "fix_round">>;
+export type NewJob = Pick<Job, "repo" | "issue" | "kind" | "notes" | "title" | "model"> &
+  Partial<Pick<Job, "ask_id" | "parent_issue" | "depends_on" | "size" | "branch" | "pr_url" | "fix_round">>;
 
 /** How a job ended. */
 export type JobResult = { state: FinalState; code: string } & Partial<
-  Pick<Job, "summary" | "question" | "options" | "filed_issues" | "branch" | "pr_url" | "pr_state" | "turns">
-> & { /** USAGE_LIMIT only: when the limit resets */ resumeAt?: string };
+  Pick<
+    Job,
+    | "summary"
+    | "question"
+    | "options"
+    | "filed_issues"
+    | "branch"
+    | "pr_url"
+    | "turns"
+    | "input_tokens"
+    | "output_tokens"
+  >
+> & {
+    /** USAGE_LIMIT only: when the limit resets */
+    resumeAt?: string;
+  };
 
-export interface Check {
-  exit_code: number;
+export interface Message {
+  id: number;
+  job_id: number;
+  sender: "me" | "bellhop";
+  text: string;
+  created_at: string;
 }
 
-const REBUILD_TRIGGER = "rebuild:";
+export interface Pause {
+  reason: "OWNER" | "CONFIG" | "AUTH_FAILED" | "USAGE_LIMIT" | "LOW_DISK";
+  /** AUTH_FAILED only: whose token was refused */
+  token?: "GitHub" | "Claude";
+  resumeAt?: string;
+}
+
 const MIN_FREE_BYTES = 5e9;
 
 export interface QueueOptions {
   db: Db;
   config: Config;
   now: () => number;
+  redact: Redact;
   /** Free space for jobs */
   freeBytes?: () => number;
-  /** Called after anything is queued, changes state or is waiting to be posted. */
+  /** Called after anything is queued or changes state. */
   onChange?: () => void;
   /** Called when a running job must be killed. Its state is already "stopped". */
   onStop?: (jobId: number) => void;
 }
 
-/** All job state lives here. Every state change also puts its report in the outbox, in the same transaction. */
+/** All job state lives here, with the messages that belong to each job. */
 export class Queue {
   readonly #o: QueueOptions;
   readonly #db: Db;
@@ -80,86 +113,102 @@ export class Queue {
     this.#db = options.db;
   }
 
-  /** Runs work as one transaction and records the event as handled with it. */
-  handle(eventId: string, work: () => void): void {
-    this.#db.transaction(() => {
-      const done = this.#db.prepare("INSERT OR IGNORE INTO processed (event_id) VALUES (?)").run(eventId);
-      if (done.changes > 0) work();
-    })();
-    this.#o.onChange?.();
-  }
-
   get(id: number): Job | undefined {
     return this.#db.prepare<[number], Job>("SELECT * FROM jobs WHERE id = ?").get(id);
   }
 
-  /** The newest job on an issue. */
-  latest(repo: string, issue: number): Job | undefined {
+  /** Every job on a ticket, oldest first. */
+  forTicket(repo: string, issue: number): Job[] {
     return this.#db
-      .prepare<[string, number], Job>("SELECT * FROM jobs WHERE repo = ? AND issue = ? ORDER BY id DESC LIMIT 1")
-      .get(repo, issue);
+      .prepare<[string, number], Job>("SELECT * FROM jobs WHERE repo = ? AND issue = ? ORDER BY id")
+      .all(repo, issue);
+  }
+
+  /** Every job in a conversation of questions, oldest first. */
+  forAsk(askId: number): Job[] {
+    return this.#db.prepare<[number], Job>("SELECT * FROM jobs WHERE ask_id = ? ORDER BY id").all(askId);
+  }
+
+  /** The newest job of each conversation, newest conversation first. */
+  lastAsks(limit = 30): Job[] {
+    return this.#db
+      .prepare<[number], Job>(
+        "SELECT * FROM jobs WHERE id IN (SELECT max(id) FROM jobs WHERE ask_id IS NOT NULL GROUP BY ask_id) ORDER BY id DESC LIMIT ?",
+      )
+      .all(limit);
+  }
+
+  /** Every job in the same conversation as this one, oldest first. */
+  siblings(job: Job): Job[] {
+    if (job.ask_id !== null) return this.forAsk(job.ask_id);
+    return job.repo !== null && job.issue !== null ? this.forTicket(job.repo, job.issue) : [job];
+  }
+
+  /** What was said on some jobs, oldest first. */
+  messages(jobs: Job[]): Message[] {
+    return this.#db
+      .prepare<[string], Message>("SELECT * FROM messages WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY id")
+      .all(JSON.stringify(jobs.map((job) => job.id)));
   }
 
   add(job: NewJob): Job {
-    const at = this.#at();
-    const { lastInsertRowid } = this.#db
-      .prepare(
-        `INSERT INTO jobs (repo, issue, kind, parent_issue, depends_on, state, trigger_id, notes, branch, pr_url,
-           pr_state, fix_round, title, command_text, created_at, status_updated_at)
-         VALUES (@repo, @issue, @kind, @parent_issue, @depends_on, 'queued', @trigger_id, @notes, @branch, @pr_url,
-           @pr_state, @fix_round, @title, @command_text, @at, @at)`,
-      )
-      .run({ parent_issue: null, depends_on: "[]", branch: null, pr_url: null, pr_state: null, fix_round: null, ...job, at });
-    return this.#report(Number(lastInsertRowid));
+    const id = this.#db.transaction(() => {
+      const all = {
+        ask_id: null,
+        parent_issue: null,
+        depends_on: "[]",
+        size: null,
+        branch: null,
+        pr_url: null,
+        fix_round: null,
+        ...job,
+        notes: this.#o.redact(job.notes),
+        title: this.#o.redact(job.title),
+        created_at: this.#at(),
+      };
+      const columns = Object.keys(all);
+      const { lastInsertRowid } = this.#db
+        .prepare(`INSERT INTO jobs (state, ${columns.join(", ")}) VALUES ('queued', ${columns.map((c) => `@${c}`).join(", ")})`)
+        .run(all);
+      const id = Number(lastInsertRowid);
+      if (job.repo === null || job.issue === null) {
+        this.#db.prepare("UPDATE jobs SET ask_id = coalesce(ask_id, id) WHERE id = ?").run(id);
+      }
+      if (job.notes) this.#say(id, "me", job.notes);
+      return id;
+    })();
+    this.#o.onChange?.();
+    return this.get(id)!;
   }
 
-  /** Adds a job that is turned away at once, so its reason is reported like any other. */
-  addBlocked(job: NewJob, code: string, summary: string): void {
-    const at = this.#at();
-    const { lastInsertRowid } = this.#db
-      .prepare(
-        `INSERT INTO jobs (repo, issue, kind, state, code, trigger_id, notes, branch, pr_url, pr_state, fix_round,
-           title, command_text, summary, created_at, finished_at, status_updated_at)
-         VALUES (@repo, @issue, @kind, 'blocked', @code, @trigger_id, @notes, @branch, @pr_url, @pr_state, @fix_round,
-           @title, @command_text, @summary, @at, @at, @at)`,
-      )
-      .run({ branch: null, pr_url: null, pr_state: null, fix_round: null, ...job, code, summary, at });
-    this.#report(Number(lastInsertRowid));
-  }
-
-  reply(repo: string, issue: number, text: string): void {
-    this.#db.prepare("INSERT INTO outbox (repo, issue, body) VALUES (?, ?, ?)").run(repo, issue, replyComment(text));
-  }
-
-  /** Takes the oldest job that may run now and marks it running. */
+  /** Takes the oldest job that may run now and marks it running. A review goes first. */
   claim(): Job | undefined {
     this.#checkDisk();
-    if (this.#o.config.paused || this.pause()) return undefined;
+    if (this.pause()) return undefined;
     let changed = this.#requeue();
     const job = this.#db.transaction(() => {
       for (;;) {
         const next = this.#db
           .prepare<[string], Job>(
             `SELECT * FROM jobs WHERE state = 'queued' AND (not_before IS NULL OR not_before <= ?)
-             ORDER BY id LIMIT 1`,
+             ORDER BY kind = 'review' DESC, id LIMIT 1`,
           )
           .get(this.#at());
         if (!next) return undefined;
         changed = true;
         const at = this.#at();
-        if (this.claimedToday() < this.#o.config.max_jobs_per_day) {
+        if (next.kind === "review" || this.claimedToday() < this.#o.config.max_jobs_per_day) {
           return this.#update(next.id, { state: "running", claimed_at: at, started_at: at, not_before: null });
         }
         if (next.parent_issue !== null) {
-          // Queued by go: waits for tomorrow instead of being turned away.
+          // Queued by Build all: waits for tomorrow instead of being turned away.
           const tomorrow = new Date(dayStart(this.#o.now(), 1)).toISOString();
-          this.#db.prepare("UPDATE jobs SET not_before = ? WHERE id = ?").run(tomorrow, next.id);
+          this.#update(next.id, { not_before: tomorrow });
         } else {
-          this.#update(next.id, {
+          this.#end(next.id, {
             state: "blocked",
             code: "DAILY_CAP",
             summary: `Today's limit of ${this.#o.config.max_jobs_per_day} jobs is used up. It resets at midnight, Chicago time.`,
-            finished_at: at,
           });
         }
       }
@@ -175,9 +224,9 @@ export class Queue {
         .prepare<[string], Job>("SELECT * FROM jobs WHERE state = 'blocked' AND requeue_at <= ? ORDER BY id")
         .all(this.#at());
       for (const job of due) {
-        if (this.latest(job.repo, job.issue)!.id !== job.id) {
-          // Something newer happened on this issue, such as a retry.
-          this.#db.prepare("UPDATE jobs SET requeue_at = NULL WHERE id = ?").run(job.id);
+        if (this.siblings(job).at(-1)!.id !== job.id) {
+          // Something newer happened there, such as another try.
+          this.#update(job.id, { requeue_at: null });
           continue;
         }
         this.#update(job.id, {
@@ -195,50 +244,61 @@ export class Queue {
 
   #checkDisk(): void {
     const low = (this.#o.freeBytes?.() ?? Infinity) < MIN_FREE_BYTES;
-    const pause = this.pause();
-    if (low && !pause) this.setPause("LOW_DISK");
-    if (!low && pause?.reason === "LOW_DISK") this.clearPause();
+    if (low === (this.getService("low_disk") === "1")) return;
+    if (low) this.setService("low_disk", "1");
+    else this.#clear("low_disk");
+    this.#o.onChange?.();
   }
 
+  /** Reviews are not counted. */
   claimedToday(): number {
     return this.#db
-      .prepare<[string], { n: number }>("SELECT count(*) AS n FROM jobs WHERE claimed_at >= ?")
+      .prepare<[string], { n: number }>("SELECT count(*) AS n FROM jobs WHERE claimed_at >= ? AND kind <> 'review'")
       .get(new Date(dayStart(this.#o.now())).toISOString())!.n;
+  }
+
+  count(state: State): number {
+    return this.#db.prepare<[string], { n: number }>("SELECT count(*) AS n FROM jobs WHERE state = ?").get(state)!.n;
   }
 
   /** Records how a job ended. Does nothing if the job was stopped meanwhile. */
   finish(id: number, result: JobResult): void {
     this.#db.transaction(() => {
-      if (this.get(id)?.state !== "running") return;
+      const job = this.get(id);
+      if (job?.state !== "running") return;
       const { resumeAt, ...changes } = result;
-      const requeue = resumeAt && !this.get(id)!.requeued ? { requeue_at: resumeAt } : {};
-      this.#update(id, { ...changes, ...requeue, finished_at: this.#at() });
-      if (resumeAt) this.setPause(result.code, resumeAt);
-      if (result.code === "AUTH_FAILED") this.setPause("AUTH_FAILED");
+      this.#end(id, { ...changes, ...(resumeAt && !job.requeued ? { requeue_at: resumeAt } : {}) });
+      if (resumeAt) this.setService("usage_limit_until", resumeAt);
+      if (result.code === "AUTH_FAILED") this.setService("refused_token", "Claude");
+      const pr = /\/pull\/(\d+)$/.exec(result.pr_url ?? "")?.[1];
+      if (pr) {
+        // Shown at once. The next look at GitHub brings it up to date.
+        this.#db
+          .prepare(
+            `INSERT INTO pulls (repo, number, issue, branch, url, draft, state) VALUES (?, ?, ?, ?, ?, ?, 'open')
+             ON CONFLICT DO UPDATE SET draft = excluded.draft`,
+          )
+          .run(job.repo, Number(pr), job.issue, result.branch ?? job.branch ?? "", result.pr_url, Number(result.code === "CHECK_FAILED"));
+      }
     })();
     this.#o.onChange?.();
   }
 
-  /** Stops the active job on an issue, and any active children if it is a plan's parent. */
-  stop(repo: string, issue: number): Job[] {
-    const active = this.#db
-      .prepare<[string, number, number], Job>(
-        `SELECT * FROM jobs WHERE repo = ? AND (issue = ? OR parent_issue = ?)
-           AND (state IN ('queued','running') OR requeue_at IS NOT NULL)
-         ORDER BY id`,
-      )
-      .all(repo, issue, issue);
-    for (const job of active) {
-      this.#update(job.id, {
+  /** Stops a job that is queued, running or waiting to start again. Returns false if it is none of these. */
+  stop(id: number): boolean {
+    const job = this.get(id);
+    if (!job || (job.state !== "queued" && job.state !== "running" && !job.requeue_at)) return false;
+    this.#db.transaction(() =>
+      this.#end(id, {
         state: "stopped",
         code: "STOPPED",
-        summary: job.state === "running" ? "You stopped it while it was running. Nothing was pushed." : "You stopped it before it started.",
+        summary: job.state === "running" ? "You stopped it while it was running. Nothing was kept." : "You stopped it before it started.",
         requeue_at: null,
-        finished_at: this.#at(),
-      });
-      if (job.state === "running") this.#o.onStop?.(job.id);
-    }
-    return active;
+      }),
+    )();
+    if (job.state === "running") this.#o.onStop?.(id);
+    this.#o.onChange?.();
+    return true;
   }
 
   /** How many fix rounds have already added to a PR. */
@@ -250,75 +310,49 @@ export class Queue {
       .get(prUrl)!.n;
   }
 
-  /** At startup: jobs that were running when Bellhop went down have failed, and a bad-token pause gets a new chance. */
+  /** At startup: jobs that were running when Bellhop went down have failed, and refused tokens get a new chance. */
   recover(): void {
     this.#db.transaction(() => {
       for (const { id } of this.#db.prepare<[], Job>("SELECT * FROM jobs WHERE state = 'running'").all()) {
-        this.#update(id, {
+        this.#end(id, {
           state: "failed",
           code: "INTERRUPTED",
           summary: "Bellhop restarted while this job was running. Nothing was rerun.",
-          finished_at: this.#at(),
         });
       }
-      if (this.pause()?.reason === "AUTH_FAILED") this.clearPause();
+      this.#clear("refused_token");
     })();
   }
 
-  /**
-   * For a rebuilt server: an issue still labelled queued or running, with no job in this database,
-   * is marked as interrupted. What kind of job it was is lost, so retry asks for the command again.
-   */
-  addLost(repo: string, issue: number, title: string): void {
-    if (this.latest(repo, issue)) return;
-    this.#db.transaction(() => {
-      const at = this.#at();
-      const { lastInsertRowid } = this.#db
-        .prepare(
-          `INSERT INTO jobs (repo, issue, kind, state, code, trigger_id, title, command_text, summary, created_at,
-             finished_at, status_updated_at)
-           VALUES (?, ?, ?, 'failed', 'INTERRUPTED', ?, ?, '', ?, ?, ?, ?)`,
-        )
-        .run(
-          repo,
-          issue,
-          repo === this.#o.config.inbox_repo ? "run" : "build",
-          `${REBUILD_TRIGGER}${repo}#${issue}`,
-          title,
-          "The Bellhop server was rebuilt, and this job was lost with the old one.",
-          at,
-          at,
-          at,
-        );
-      this.#report(Number(lastInsertRowid));
-    })();
+  /** Why nothing new is being started, if so. The one that needs the owner most comes first. */
+  pause(): Pause | undefined {
+    const token = this.getService("refused_token") as Pause["token"];
+    if (token) return { reason: "AUTH_FAILED", token };
+    if (this.#o.config.paused) return { reason: "CONFIG" };
+    if (this.getService("paused_by_owner")) return { reason: "OWNER" };
+    if (this.getService("low_disk")) return { reason: "LOW_DISK" };
+    const resumeAt = this.getService("usage_limit_until");
+    return resumeAt && resumeAt > this.#at() ? { reason: "USAGE_LIMIT", resumeAt } : undefined;
   }
 
-  isLost(job: Job): boolean {
-    return job.trigger_id.startsWith(REBUILD_TRIGGER);
+  pauseByOwner(): void {
+    this.setService("paused_by_owner", "1");
+    this.#o.onChange?.();
   }
 
-  /** Why nothing new is being started, if so. */
-  pause(): { reason: string; resumeAt: string | undefined } | undefined {
-    const reason = this.getService("pause_reason");
-    if (!reason) return undefined;
-    const resumeAt = this.getService("resume_at");
-    if (resumeAt && resumeAt <= this.#at()) {
-      this.clearPause();
-      return undefined;
+  /** Ends the owner's own pause, or stops waiting for the usage limit. */
+  resume(): void {
+    this.#clear("paused_by_owner");
+    if (this.getService("usage_limit_until")) {
+      this.#clear("usage_limit_until");
+      this.#db.prepare("UPDATE jobs SET requeue_at = ? WHERE requeue_at IS NOT NULL").run(this.#at());
     }
-    return { reason, resumeAt };
+    this.#o.onChange?.();
   }
 
-  /** Without resumeAt, the pause lasts until a restart. */
-  setPause(reason: string, resumeAt?: string): void {
-    this.clearPause();
-    this.setService("pause_reason", reason);
-    if (resumeAt) this.setService("resume_at", resumeAt);
-  }
-
-  clearPause(): void {
-    this.#db.prepare("DELETE FROM service WHERE key IN ('pause_reason', 'resume_at')").run();
+  githubRefusedToken(): void {
+    this.setService("refused_token", "GitHub");
+    this.#o.onChange?.();
   }
 
   getService(key: string): string | undefined {
@@ -329,27 +363,35 @@ export class Queue {
     this.#db.prepare("INSERT OR REPLACE INTO service (key, value) VALUES (?, ?)").run(key, value);
   }
 
-  check(jobId: number): Check | undefined {
-    return this.#db.prepare<[number], Check>("SELECT * FROM checks WHERE job_id = ?").get(jobId);
+  #clear(key: string): void {
+    this.#db.prepare("DELETE FROM service WHERE key = ?").run(key);
   }
 
   #at(): string {
     return new Date(this.#o.now()).toISOString();
   }
 
-  /** Changes a job and reports it. */
-  #update(id: number, changes: Partial<Job>): Job {
-    const all = { ...changes, status_updated_at: this.#at() };
-    const set = Object.keys(all).map((column) => `${column} = @${column}`);
-    this.#db.prepare(`UPDATE jobs SET ${set.join(", ")} WHERE id = @id`).run({ ...all, id });
-    return this.#report(id);
+  #say(jobId: number, sender: Message["sender"], text: string): void {
+    this.#db
+      .prepare("INSERT INTO messages (job_id, sender, text, created_at) VALUES (?, ?, ?, ?)")
+      .run(jobId, sender, this.#o.redact(text), this.#at());
   }
 
-  #report(id: number): Job {
-    const job = this.get(id)!;
-    this.#db
-      .prepare("INSERT INTO outbox (repo, issue, job_id, state, body) VALUES (?, ?, ?, ?, ?)")
-      .run(job.repo, job.issue, id, job.state, stateComment(job, this.check(id)));
-    return job;
+  /** Ends a job, and says how it went in its conversation. */
+  #end(id: number, result: Partial<Job>): Job {
+    const { summary, question } = result;
+    const changes = { ...result };
+    if (summary) changes.summary = this.#o.redact(summary);
+    if (question) changes.question = this.#o.redact(question);
+    if (result.options) changes.options = this.#o.redact(result.options);
+    const text = [summary, question].filter(Boolean).join("\n\n");
+    if (text) this.#say(id, "bellhop", text);
+    return this.#update(id, { ...changes, finished_at: this.#at() });
+  }
+
+  #update(id: number, changes: Partial<Job>): Job {
+    const set = Object.keys(changes).map((column) => `${column} = @${column}`);
+    this.#db.prepare(`UPDATE jobs SET ${set.join(", ")} WHERE id = @id`).run({ ...changes, id });
+    return this.get(id)!;
   }
 }

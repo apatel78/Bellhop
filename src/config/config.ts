@@ -7,11 +7,12 @@ export class StartupError extends Error {}
 
 const repoName = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must look like owner/name");
 const text = z.string().trim().min(1);
+/** A Claude Code model alias or ID. */
+const model = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.[\]-]*$/, "must be a model name such as sonnet");
 
 const configSchema = z
   .strictObject({
     owner_login: text,
-    inbox_repo: repoName,
     repos: z
       .array(
         z.strictObject({
@@ -28,23 +29,30 @@ const configSchema = z
     max_turns: z.int().min(1).default(40),
     job_timeout_minutes: z.int().min(1).default(30),
     max_fix_rounds_per_pr: z.int().min(0).default(3),
+    models: z
+      .strictObject({
+        small: model.default("sonnet"),
+        medium: model.default("sonnet"),
+        large: model.default("opus"),
+        ask: model.default("sonnet"),
+      })
+      .prefault({}),
     paused: z.boolean().default(false),
     ui: z.strictObject({
+      host: z
+        .string()
+        .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "must be the server's Tailscale name, such as bellhop.tail1234.ts.net"),
       port: z.int().min(1).max(65535).default(8787),
       tailscale_login: text,
       display_name: text,
     }),
   })
   .superRefine((config, ctx) => {
-    const seen = new Set([config.inbox_repo.toLowerCase()]);
+    const seen = new Set<string>();
     config.repos.forEach((repo, i) => {
       const name = repo.full_name.toLowerCase();
       if (seen.has(name)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["repos", i, "full_name"],
-          message: "is listed twice, or is also the inbox repo",
-        });
+        ctx.addIssue({ code: "custom", path: ["repos", i, "full_name"], message: "is listed twice" });
       }
       seen.add(name);
     });

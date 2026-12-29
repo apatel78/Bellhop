@@ -6,55 +6,54 @@
 
 **Run Claude Code from your phone, on a server you own.**
 
-Comment `/bellhop` on a GitHub issue and get back a pull request, a plan or an answer,
-for one person, on free hosting and the Claude subscription you already have.
+A private board for your GitHub issues. Ask a question or press Build, and get back an answer
+or a pull request, on free hosting and the Claude subscription you already have.
 
 ![Status](https://img.shields.io/badge/status-in_development-d9a441)
 [![License](https://img.shields.io/badge/license-MIT-6e1f2b)](LICENSE)
 
-[How it works](#how-it-works) · [Features](#features) · [Commands](#commands) · [Cost](#cost) · [Security](#security) · [Roadmap](#roadmap)
+[How it works](#how-it-works) · [Features](#features) · [The board](#the-board) · [Cost](#cost) · [Security](#security) · [Install](docs/install.md) · [Roadmap](#roadmap)
 
 </div>
 
 > [!NOTE]
-> Bellhop is still being built. There is nothing to install today. This page describes what it will do, and
-> the [roadmap](#roadmap) shows how far along it is.
+> Bellhop is still being built. This page describes what it will do, and the [roadmap](#roadmap) shows how far
+> along it is. The [install guide](docs/install.md) is new and has not been tried on many servers.
 
 ## How it works
 
-![You comment /bellhop build, Bellhop picks it up from GitHub, Claude Code works in a container, and Bellhop runs your checks. If they pass you get a pull request; if they fail, a draft pull request.](docs/images/how-it-works.svg)
+![You press Build in the app, Claude Code works in a container on your server, Bellhop runs your checks, and a fresh Claude session reviews the result. If the checks pass you get a pull request; if they fail, a draft pull request.](docs/images/how-it-works.svg)
 
-Bellhop checks GitHub about once a minute, so the server never has to accept connections from the internet. You review
-and merge every pull request yourself.
+Bellhop reads your issues from GitHub about once a minute, and the app is reachable only from your own devices, so the
+server never has to accept connections from the internet. You review and merge every pull request yourself.
 
 ## Features
 
 | | |
 | --- | --- |
-| 🛎️ **Build from a comment** | Turns an issue into a branch, a commit and a pull request. |
-| 🗂️ **Plan big requests** | Splits one request into as many as eight issues. Nothing is built until you say go. |
-| 💬 **Ask a question** | Writes the answer back on the issue, with no branch or pull request. |
+| 📋 **One board** | Every open issue in the repos you list, from planning to merged, on your phone or laptop. |
+| 💬 **Ask a question** | About one of your repos or anything else. The conversation stays on your server, not on GitHub. |
+| 🗂️ **Plan first** | Claude asks what is unclear, then splits a big request into tickets. Nothing is built until you say so. |
+| 🛎️ **Build from a button** | Turns a ticket into a branch, a commit and a pull request. |
 | ✅ **Real checks** | Runs your own test command after Claude finishes. If it fails, you get a draft that says so. |
-| 🔧 **Fix rounds** | Comment on the pull request to have Claude take another pass on the same branch. |
-| 📚 **Many repos** | One server, one queue and one daily limit for every repo you list. |
-| 📱 **Phone app** | A private job board with live progress, run logs, check results and plan approval. |
+| 🔍 **A second look** | A fresh Claude session reviews each build before its pull request opens. |
+| 🧮 **A queue that waits** | A daily limit, a time limit for each job, and a pause when your Claude plan runs out until it resets. |
+| 🐋 **Works with Orca** | Watch jobs, join planning chats or take over a branch from [Orca](https://github.com/stablyai/orca) on your computer. |
 
-## Commands
+The [roadmap](#roadmap) shows which of these work today.
 
-Post one as a new comment. Anything after the command is passed along as notes.
+## The board
 
-| Command | What it does |
+| Stage | What is there |
 | --- | --- |
-| `/bellhop build [notes]` | Implement this issue and open a pull request |
-| `/bellhop plan [notes]` | Split this request into smaller issues |
-| `/bellhop go` | Build the issues from a plan |
-| `/bellhop run [notes]` | Do a non-code task and write back the answer |
-| `/bellhop fix <notes>` | Change an open Bellhop pull request |
-| `/bellhop retry [notes]` | Try the last blocked, failed or stopped job again |
-| `/bellhop stop` | Cancel a queued or running job |
-| `/bellhop status` | Show where the job stands |
+| **Planning** | Issues that aren't ready to build. Give one a size to move it on. |
+| **Ready** | Waiting for you to press Build. The size picks the Claude model, and you can choose another. |
+| **Building** | Queued, or being worked on |
+| **Reviewing** | Being checked by a second Claude session |
+| **PR open** | Waiting for you to merge, or to say what to fix |
+| **Merged** | Merged in the last 7 days |
 
-`run` works in a separate inbox repo you choose. `build`, `go` and `fix` work in your code repos.
+Anything waiting for you, such as a question from Claude or a failed job, is at the top of the page.
 
 ## Cost
 
@@ -72,25 +71,31 @@ Claude account.
 
 ## Security
 
-- **Only you.** Commands from any other GitHub account are ignored, and so is any repo you haven't listed.
+- **Only you.** The app lets in one Tailscale login. Bellhop touches only the repos you list.
+- **Other people's words stay out.** If someone else wrote an issue, Claude sees its text only after you allow it.
 - **You merge.** Bellhop never merges, never force pushes and never pushes to your base branch.
-- **Nothing public.** The server has no open ports. The phone app works only on your own Tailscale network.
+- **Nothing public.** The server has no open ports. The app works only on your own Tailscale network.
 - **Contained.** Each job runs in its own container, which never gets your GitHub token.
-- **Read-only app server.** It can show jobs but can't start or change them. The app sends commands through GitHub, as you.
+- **No surprise bills.** A repo with settings that would switch Claude to paid API use is refused.
 
 Claude can run any command inside its container, and that container holds your Claude token. List only repos you trust.
 
 ## Roadmap
 
-- [x] Read commands from GitHub
-- [x] Job queue and status reports
+- [x] Read GitHub
+- [x] Job queue
 - [x] Run Claude Code in containers
-- [ ] Checks, pull requests, fix and stop
-- [ ] Plans and linked issues
-- [ ] Phone app
-- [ ] Setup script and install guide
+- [x] The app and board, and asking questions
+- [x] Setup script and [install guide](docs/install.md)
+- [ ] Builds, checks, pull requests and fixes
+- [ ] Review before each pull request, notifications and history
+- [ ] Orca, planning chats and tickets from a plan
+- [ ] Orca in the setup script
 
-It will be written in TypeScript on Node, with SQLite, Docker and React.
+To look around with made-up tickets and a pretend Claude, install [pnpm](https://pnpm.io), then run `pnpm install` and
+`pnpm demo`.
+
+It is written in TypeScript on Node, with SQLite, Docker and React.
 
 ## License
 

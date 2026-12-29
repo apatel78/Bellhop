@@ -5,55 +5,44 @@ export interface User {
   type: string;
 }
 
-export interface Comment {
-  id: number;
-  body?: string;
-  user: User | null;
-  html_url: string;
-  issue_url: string;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface Issue {
   number: number;
   title: string;
   body: string | null;
+  html_url: string;
   user: User | null;
   labels: { name: string }[];
   pull_request?: unknown;
 }
 
-export interface IssueEvent {
-  id: number;
-  event: string;
-  actor: User | null;
-  created_at: string;
-  label?: { name: string };
-}
-
 export interface PullRequest {
   number: number;
   state: string;
+  draft?: boolean;
   html_url: string;
+  /** Only in a full read of one pull request. */
+  merged_at?: string | null;
   head: { ref: string; repo: { full_name: string } | null };
 }
 
+export interface NewIssue {
+  title: string;
+  body: string;
+  labels: string[];
+}
+
 export interface GitHub {
-  listComments(repo: string, since: string): Promise<Comment[]>;
-  /** All comments on one issue, oldest first. */
-  listIssueComments(repo: string, issue: number): Promise<Comment[]>;
-  listLabelledIssues(repo: string, label: string): Promise<Issue[]>;
-  listIssueEvents(repo: string, issue: number): Promise<IssueEvent[]>;
-  getPullRequest(repo: string, number: number): Promise<PullRequest>;
+  /** Open issues, oldest first. GitHub lists pull requests here too. */
+  listOpenIssues(repo: string): Promise<Issue[]>;
   listOpenPullRequests(repo: string): Promise<PullRequest[]>;
-  getIssue(repo: string, issue: number): Promise<Issue>;
-  updateIssueBody(repo: string, issue: number, body: string): Promise<void>;
-  createComment(repo: string, issue: number, body: string): Promise<void>;
+  getPullRequest(repo: string, number: number): Promise<PullRequest>;
+  createIssue(repo: string, issue: NewIssue): Promise<Issue>;
   /** Does nothing if the label exists. */
   createLabel(repo: string, name: string, color: string): Promise<void>;
-  addLabel(repo: string, issue: number, name: string): Promise<void>;
+  addLabels(repo: string, issue: number, names: string[]): Promise<void>;
   removeLabel(repo: string, issue: number, name: string): Promise<void>;
+  /** When the token stops working, once GitHub has said so. */
+  tokenExpiresAt(): string | undefined;
 }
 
 export class AuthError extends Error {}
@@ -61,8 +50,10 @@ export class NotFoundError extends Error {}
 /** The issue was deleted. */
 export class GoneError extends Error {}
 export class RateLimitError extends Error {
-  constructor(readonly retryAt: number) {
+  readonly retryAt: number;
+  constructor(retryAt: number) {
     super("GitHub rate limit reached");
+    this.retryAt = retryAt;
   }
 }
 
@@ -86,11 +77,12 @@ export class GitHubClient implements GitHub {
   #last: Promise<unknown> = Promise.resolve();
   #throttles = 0;
   #nextWriteAt = 0;
+  #tokenExpiresAt: string | undefined;
   readonly #writeGapMs: number;
 
   constructor(token: string, { writeGapMs = 1000, ...options }: { baseUrl?: string; writeGapMs?: number } = {}) {
     this.#writeGapMs = writeGapMs;
-    // Octokit's own logging is off: errors reach the poller, which logs them once.
+    // Octokit's own logging is off: errors reach the caller, which logs them once.
     const quiet = () => {};
     this.#octokit = new Octokit({
       auth: token,
@@ -100,44 +92,20 @@ export class GitHubClient implements GitHub {
     });
   }
 
-  listComments(repo: string, since: string) {
-    return this.#list<Comment>(
-      `/repos/${repo}/issues/comments?sort=created&direction=asc&since=${encodeURIComponent(since)}&per_page=100`,
-    );
-  }
-
-  listIssueComments(repo: string, issue: number) {
-    return this.#list<Comment>(`/repos/${repo}/issues/${issue}/comments?per_page=100`);
-  }
-
-  listLabelledIssues(repo: string, label: string) {
-    return this.#list<Issue>(
-      `/repos/${repo}/issues?state=open&labels=${encodeURIComponent(label)}&sort=created&direction=asc&per_page=100`,
-    );
-  }
-
-  listIssueEvents(repo: string, issue: number) {
-    return this.#list<IssueEvent>(`/repos/${repo}/issues/${issue}/events?per_page=100`);
-  }
-
-  async getPullRequest(repo: string, number: number) {
-    return (await this.#get(`/repos/${repo}/pulls/${number}`)).data as PullRequest;
+  listOpenIssues(repo: string) {
+    return this.#list<Issue>(`/repos/${repo}/issues?state=open&sort=created&direction=asc&per_page=100`);
   }
 
   listOpenPullRequests(repo: string) {
     return this.#list<PullRequest>(`/repos/${repo}/pulls?state=open&sort=created&direction=asc&per_page=100`);
   }
 
-  async getIssue(repo: string, issue: number) {
-    return (await this.#get(`/repos/${repo}/issues/${issue}`)).data as Issue;
+  async getPullRequest(repo: string, number: number) {
+    return (await this.#get(`/repos/${repo}/pulls/${number}`)).data as PullRequest;
   }
 
-  updateIssueBody(repo: string, issue: number, body: string) {
-    return this.#write(`PATCH /repos/${repo}/issues/${issue}`, { body });
-  }
-
-  createComment(repo: string, issue: number, body: string) {
-    return this.#write(`POST /repos/${repo}/issues/${issue}/comments`, { body });
+  async createIssue(repo: string, issue: NewIssue) {
+    return (await this.#write(`POST /repos/${repo}/issues`, { ...issue })) as Issue;
   }
 
   async createLabel(repo: string, name: string, color: string) {
@@ -148,12 +116,16 @@ export class GitHubClient implements GitHub {
     }
   }
 
-  addLabel(repo: string, issue: number, name: string) {
-    return this.#write(`POST /repos/${repo}/issues/${issue}/labels`, { labels: [name] });
+  async addLabels(repo: string, issue: number, names: string[]) {
+    await this.#write(`POST /repos/${repo}/issues/${issue}/labels`, { labels: names });
   }
 
-  removeLabel(repo: string, issue: number, name: string) {
-    return this.#write(`DELETE /repos/${repo}/issues/${issue}/labels/${encodeURIComponent(name)}`);
+  async removeLabel(repo: string, issue: number, name: string) {
+    await this.#write(`DELETE /repos/${repo}/issues/${issue}/labels/${encodeURIComponent(name)}`);
+  }
+
+  tokenExpiresAt() {
+    return this.#tokenExpiresAt;
   }
 
   async #list<T>(url: string): Promise<T[]> {
@@ -171,16 +143,17 @@ export class GitHubClient implements GitHub {
     return this.#inTurn(() => this.#fetch(url));
   }
 
-  #write(route: string, params: Record<string, unknown> = {}): Promise<void> {
+  #write(route: string, params: Record<string, unknown> = {}): Promise<unknown> {
     return this.#inTurn(async () => {
       const wait = this.#nextWriteAt - Date.now();
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       try {
-        await this.#octokit.request(route, {
+        const response = await this.#octokit.request(route, {
           ...params,
           request: { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
         });
         this.#throttles = 0;
+        return response.data as unknown;
       } catch (error) {
         throw this.#explain(error, route);
       } finally {
@@ -203,6 +176,9 @@ export class GitHubClient implements GitHub {
         request: { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
       });
       this.#throttles = 0;
+      // Looks like "2027-01-31 06:00:00 UTC". Tokens without an end date do not have it.
+      const expires = Date.parse(String(response.headers["github-authentication-token-expiration"] ?? ""));
+      if (!Number.isNaN(expires)) this.#tokenExpiresAt = new Date(expires).toISOString();
       return this.#remember(url, {
         etag: response.headers.etag,
         data: response.data,

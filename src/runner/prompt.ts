@@ -1,39 +1,16 @@
-import type { Comment, Issue, User } from "../github/client.js";
-import { BELLHOP_MARKER, parseCommand } from "../poller/command.js";
+import type { Message } from "../queue/queue.js";
 
 export const MAX_ANSWER = 4000;
 
-const RUN_RULES = `Do only what is asked. This is not a coding task: there is no repo here, and no files are kept. You may use the network.
-Put your whole answer in summary, in at most ${MAX_ANSWER} characters. Leave commit_title and follow_ups empty.
-If the request is ambiguous or you cannot finish, set outcome to blocked and put one specific question in question. If that question is a choice, put up to 2 short answers in options. Otherwise leave options empty.`;
+const RULES = `Answer my last message. You may use the network. Nothing you write to disk is kept.
+Put your whole answer in summary, in at most ${MAX_ANSWER} characters. Markdown is fine. Leave commit_title and follow_ups empty.
+If the question is ambiguous or you cannot answer it, set outcome to blocked and put one specific question in question. If that question is a choice, put up to 2 short answers in options. Otherwise leave options empty.`;
 
-/**
- * Builds the prompt for a run job, or returns undefined if the owner wrote nothing to act on.
- * Words from anyone but the owner are never included.
- */
-export function runPrompt(issue: Issue, comments: Comment[], notes: string, owner: string): string | undefined {
-  const isOwner = (user: User | null) => user?.type === "User" && user.login.toLowerCase() === owner.toLowerCase();
+const WITH_REPO = "This folder is a copy of my repo. Read what you need. This is a question, not a coding task: change no files.";
+const NO_REPO = "There is no repo here, just an empty folder. This is not a coding task.";
 
-  const parts: string[] = [];
-  if (isOwner(issue.user)) {
-    parts.push(section("Task", [issue.title, withoutBlocks(issue.body ?? "")].filter(Boolean).join("\n\n")));
-  }
-  const said = comments
-    .filter((c) => isOwner(c.user) && !c.body?.includes(BELLHOP_MARKER) && !parseCommand(c.body ?? ""))
-    .map((c) => withoutBlocks(c.body ?? ""))
-    .filter(Boolean);
-  if (said.length > 0) parts.push(section("Comments", said.join("\n\n---\n\n")));
-  if (notes) parts.push(section("Notes", notes));
-
-  return parts.length > 0 ? [...parts, section("Rules", RUN_RULES)].join("\n\n") : undefined;
-}
-
-const section = (title: string, text: string) => `# ${title}\n\n${text}`;
-
-/** Drops the blocks and markers Bellhop keeps in issue bodies. */
-export function withoutBlocks(body: string): string {
-  return body
-    .replace(/<!-- (bellhop-status|bellhop-plan) -->[\s\S]*?<!-- \/\1 -->/g, "")
-    .replace(/<!-- \/?bellhop.*?-->/g, "")
-    .trim();
+/** Builds the prompt for a question: the conversation so far, then the rules. */
+export function askPrompt(messages: Message[], repo: string | null): string {
+  const said = messages.map((m) => `${m.sender === "me" ? "Me" : "You"}:\n${m.text}`).join("\n\n---\n\n");
+  return [`# Conversation\n\n${said}`, `# Rules\n\n${repo ? WITH_REPO : NO_REPO}\n${RULES}`].join("\n\n");
 }

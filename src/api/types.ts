@@ -1,0 +1,139 @@
+// What the server and the app say to each other. The app imports only types from here.
+
+export type Stage = "planning" | "ready" | "building" | "reviewing" | "pr" | "merged";
+export type Size = "small" | "medium" | "large";
+
+/** What the owner can do with a ticket or question right now. */
+export type Can = "approve" | "ready" | "unready" | "build" | "fix" | "answer" | "retry" | "stop";
+
+export interface JobView {
+  id: number;
+  kind: "build" | "run" | "fix" | "plan" | "review";
+  state: "queued" | "running" | "pr_open" | "answered" | "planned" | "reviewed" | "blocked" | "failed" | "stopped";
+  code: string | null;
+  summary: string | null;
+  question: string | null;
+  options: string[];
+  model: string | null;
+  turns: number | null;
+  tokens: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  /** When it starts again by itself after the usage limit */
+  requeueAt: string | null;
+}
+
+export interface PullView {
+  number: number;
+  url: string;
+  draft: boolean;
+  state: "open" | "merged" | "closed";
+}
+
+export interface Card {
+  repo: string;
+  issue: number;
+  title: string;
+  url: string;
+  /** Who wrote it, if not the owner */
+  from: string | null;
+  size: Size | null;
+  stage: Stage;
+  /** Waiting for the owner */
+  needsYou: boolean;
+  job: JobView | null;
+  pr: PullView | null;
+  can: Can[];
+}
+
+export interface AskCard {
+  id: number;
+  repo: string | null;
+  title: string;
+  needsYou: boolean;
+  job: JobView;
+  can: Can[];
+}
+
+/** A new ticket on its way to GitHub. */
+export interface Filing {
+  id: number;
+  repo: string;
+  title: string;
+  /** Why GitHub refused it. It is not tried again. */
+  error: string | null;
+}
+
+export interface Board {
+  name: string;
+  repos: string[];
+  today: { used: number; cap: number };
+  running: number;
+  queued: number;
+  pause: { reason: string; token?: string; resumeAt?: string } | null;
+  /** How full the Claude plan was when Claude Code last said so */
+  limit: { status: string; window: string | null; used: number | null; resetsAt: string | null; at: string } | null;
+  /** Things that are wrong and not about one ticket */
+  problems: string[];
+  /** False while this version of Bellhop cannot do it yet */
+  builds: boolean;
+  models: { small: string; medium: string; large: string; ask: string; choices: string[] };
+  limits: { turns: number; minutes: number };
+  tickets: Card[];
+  asks: AskCard[];
+  filing: Filing[];
+}
+
+export interface MessageView {
+  id: number;
+  job: number;
+  from: "me" | "bellhop";
+  text: string;
+  at: string;
+}
+
+export interface TicketPage {
+  card: Card;
+  body: string;
+  /** Names the exact text shown, for "Use this text" */
+  textHash: string;
+  messages: MessageView[];
+  jobs: JobView[];
+}
+
+export interface AskPage {
+  card: AskCard;
+  messages: MessageView[];
+  jobs: JobView[];
+}
+
+export interface LogPage {
+  /** true once the log is past its 14 days */
+  expired: boolean;
+  lines: { at: string; stage: string; message: string }[];
+  /** Ask again with this to get only newer lines */
+  next: number;
+}
+
+export type Action =
+  | { kind: "ticket"; repo: string; text: string; then?: "build" }
+  | { kind: "ask"; repo: string | null; text: string; ask?: number }
+  | { kind: "ready"; repo: string; issue: number; size: Size }
+  | { kind: "unready"; repo: string; issue: number }
+  | { kind: "approve"; repo: string; issue: number; textHash: string }
+  | { kind: "build"; repo: string; issue: number; text?: string; model?: string }
+  | { kind: "fix"; repo: string; issue: number; text: string }
+  | { kind: "answer"; job: number; text: string }
+  | { kind: "retry"; job: number; text?: string; model?: string }
+  | { kind: "stop"; job: number }
+  | { kind: "pause" }
+  | { kind: "resume" }
+  | { kind: "dismiss"; filing: number };
+
+export type ActionKind = Action["kind"];
+
+export interface ActionResult {
+  /** The question just asked */
+  ask?: number;
+}

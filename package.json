@@ -2,19 +2,20 @@
   "name": "bellhop",
   "version": "0.1.0",
   "private": true,
-  "description": "Run Claude Code from your phone by commenting on GitHub issues.",
+  "description": "A private board for running Claude Code on your GitHub issues, from your phone, on a server you own.",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.31.0",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && vite build src/ui",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/ui",
     "test": "vitest run",
     "start": "node dist/main.js",
     "build-image": "docker build --build-arg BELLHOP_UID=$(id -u) -t bellhop-job docker/job",
     "check-docker": "tsc -p tsconfig.build.json && node script/check-docker.ts",
     "check-firewall": "sh script/check-firewall.sh",
-    "demo": "tsc -p tsconfig.build.json && node script/demo.ts"
+    "check-setup": "sh script/check-setup.sh",
+    "demo": "tsc -p tsconfig.build.json && vite build --logLevel warn src/ui && node script/demo.ts"
   },
   "devEngines": {
     "runtime": {
@@ -30,9 +31,20 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@fontsource/noto-sans": "^6.0.1",
+    "@fontsource/noto-sans-mono": "^6.0.1",
+    "@fontsource/noto-serif": "^6.0.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "typescript": "^7.1.2",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }

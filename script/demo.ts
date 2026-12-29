@@ -1,118 +1,114 @@
-// Runs Bellhop against a pretend GitHub in memory, with a pretend Claude.
-// Uses no token, no real repo and no Claude usage.
-import { mkdtempSync, rmSync } from "node:fs";
+// Opens the real app on this computer, with a pretend GitHub, a pretend Claude and a pretend Tailscale.
+// Uses no token, no real repo and no Claude usage. Everything is gone when it stops.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createAppServer } from "../dist/api/server.js";
 import { App } from "../dist/app.js";
 import { parseConfig } from "../dist/config/config.js";
 import { createRedactor } from "../dist/log.js";
-import { FakeGitHub } from "../test/fake-github.ts";
+import { GitRepos } from "../dist/runner/repos.js";
+import { Runner } from "../dist/runner/runner.js";
+import { FakeGitHub, STRANGER } from "../test/fake-github.ts";
 
-const APP = "owner/habit-tracker";
-const INBOX = "owner/inbox";
+const PORT = Number(process.env.PORT ?? 4747);
+const HABITS = "sam/habit-tracker";
+const SITE = "sam/portfolio-site";
+const LOGIN = "sam@example.com";
 const config = parseConfig(`
 owner_login: owner
-inbox_repo: ${INBOX}
-repos: [{ full_name: ${APP}, base: main, setup: npm ci, check: npm test }]
-ui: { tailscale_login: owner@example.com, display_name: Sam }
+repos:
+  - { full_name: ${HABITS}, base: main, setup: npm ci, check: npm test }
+  - { full_name: ${SITE}, base: main, setup: npm ci, check: npm test }
+max_jobs_per_day: 20
+poll_seconds: 10
+ui: { host: demo.example.ts.net, tailscale_login: ${LOGIN}, display_name: Sam }
 `);
 
 const github = new FakeGitHub();
-github.addIssue(APP, 5, "Add dark mode", "The app is too bright at night.");
-github.addIssue(APP, 7, "Weekly summary");
-github.addIssue(INBOX, 3, "Why is the build slow?");
-const dataDir = mkdtempSync(join(tmpdir(), "bellhop-demo-"));
+const READY = "bellhop:ready";
+github.addIssue(HABITS, 9, "Add dark mode", "The app is too bright at night.", [READY, "bellhop:size-medium"]);
+github.addIssue(HABITS, 12, "Streaks and reminders", "I want to see streaks, and get a reminder when I'm about to lose one.");
+github.addIssue(HABITS, 13, "Streak counter on the home screen", "## Acceptance criteria\n\n- Shows the current streak\n- Resets after a missed day", [READY, "bellhop:size-small"]);
+github.addIssue(HABITS, 17, "Crash when I open settings", "It closes on my phone.\n\n<!-- a hidden note only shown here -->", ["bug"], STRANGER);
+github.addIssue(SITE, 5, "Nav covers the hero on small screens", "Seen at 390 px.", [READY, "bellhop:size-small"]);
+github.addIssue(SITE, 7, "Rewrite the About page", null, [READY, "bellhop:size-large"]);
+github.addIssue(SITE, 3, "Faster images", "Use WebP.", [READY, "bellhop:size-small"]);
+github.addPr(SITE, 6, "bellhop/issue-5-nav", { draft: true });
+github.addPr(SITE, 4, "bellhop/issue-3-images");
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Stands in for Claude, which arrives in build step 3. */
-async function pretendJob(job: { kind: string; issue: number; notes: string }, signal: AbortSignal) {
-  if (job.issue === 7) {
-    // Never finishes on its own.
-    await new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("killed"))));
-  }
-  await wait(50);
-  if (job.kind === "run") {
-    return { state: "answered", code: "OK", summary: "Two things are slow:\n- the image step\n- no cache" } as const;
-  }
-  if (!job.notes) {
-    const question = "Follow the system setting, or add a toggle?";
-    return { state: "blocked", code: "CLAUDE_BLOCKED", question } as const;
-  }
-  const pr_url = `https://github.com/${APP}/pull/6`;
-  return { state: "pr_open", code: "OK", summary: "Added dark mode.", pr_url, pr_state: "open" } as const;
+const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "bellhop-demo-")));
+const origin = join(dataDir, "origin");
+mkdirSync(origin);
+writeFileSync(join(origin, "README.md"), "# Habit tracker\n");
+for (const args of [["init", "-q", "-b", "main"], ["add", "."], ["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "commit", "-qm", "First"]]) {
+  execFileSync("git", ["-C", origin, ...args]);
 }
 
-const open = () =>
-  new App({
-    config,
-    github,
-    dataDir,
-    runJob: pretendJob,
-    redact: createRedactor([]),
-    log: (line: string) => console.log(`  log: ${line}`),
+const log = (line: string) => console.log(`  ${line}`);
+const redact = createRedactor([]);
+
+/** Stands in for the container with Claude in it. The rest of the way a question is answered is real. */
+const containers = {
+  async run({ stdin, onLine, signal }: { stdin: string; onLine: (line: string) => void; signal: AbortSignal }) {
+    const say = (message: object) => onLine(JSON.stringify(message));
+    const tool = (name: string, input: object) => say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
+    say({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.37, resetsAt: Date.now() / 1000 + 9000 } });
+    for (const file of ["README.md", "package.json", "src/app.ts"]) {
+      await sleep(1200, undefined, { signal });
+      tool("Read", { file_path: `/work/${file}` });
+    }
+    await sleep(1500, undefined, { signal });
+    const answers = stdin.split("\nMe:\n").length - 1;
+    const asks = /which|should|best/i.test(stdin) && answers === 1;
+    const structured_output = asks
+      ? { outcome: "blocked", summary: "There are two good ways to go.", question: "Do you care more about speed or about simple code?", options: ["Speed", "Simple code"], commit_title: "", follow_ups: [] }
+      : {
+          outcome: "done", question: "", options: [], commit_title: "", follow_ups: [],
+          summary: "This is a **pretend answer**, since the demo has no real Claude.\n\n| Step | Time |\n| --- | --- |\n| Install | 41s |\n| Tests | 38s |\n\n- Cache `node_modules` between runs\n- Run the two slow test files side by side",
+        };
+    say({ type: "result", subtype: "success", is_error: false, num_turns: 4, structured_output, usage: { input_tokens: 18400, output_tokens: 620 } });
+    return { exitCode: 0, stderr: "" };
+  },
+};
+const repos = new GitRepos(dataDir, "none", { url: () => origin });
+const runner = new Runner({ config, containers, repos, dataDir, claudeToken: "none", redact, log });
+
+const app = new App({ config, github, dataDir, redact, log, builds: false, runJob: (job, signal, context) => runner.run(job, signal, context) });
+// One pull request gets merged after Bellhop has seen it.
+await app.pollOnce();
+github.addPr(SITE, 4, "bellhop/issue-3-images", { state: "closed", merged_at: new Date().toISOString() });
+github.closeIssue(SITE, 3);
+const server = createAppServer({
+  board: app.board, actions: app.actions, uiFolder: join(import.meta.dirname, "../dist/ui"),
+  host: `localhost:${PORT}`, origin: `http://localhost:${PORT}`, login: LOGIN, log,
+});
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const { port: appPort } = server.address() as { port: number };
+
+// Does what Tailscale Serve does: passes requests on, and says who is asking.
+const tailscale = createServer((from, to) => {
+  const headers = { ...from.headers, "tailscale-user-login": LOGIN };
+  const on = request({ host: "127.0.0.1", port: appPort, method: from.method, path: from.url, headers }, (reply) => {
+    to.writeHead(reply.statusCode!, reply.headers);
+    reply.pipe(to);
   });
+  on.on("error", () => to.destroy());
+  to.on("close", () => on.destroy());
+  from.pipe(on);
+});
+tailscale.listen(PORT, "127.0.0.1");
 
-function start(app: App) {
-  const abort = new AbortController();
-  const running = app.worker.run(abort.signal);
-  return async () => {
-    abort.abort();
-    await running;
-    await app.close();
-  };
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
+console.log(`\nBellhop is open at http://localhost:${PORT} with made-up tickets. Ctrl-C stops it.\n`);
+await app.run(stop.signal);
+for (const s of [tailscale, server]) {
+  s.close();
+  s.closeAllConnections();
 }
-
-const title = (text: string) => console.log(`\n=== ${text}`);
-function say(repo: string, issue: number, text: string) {
-  console.log(`  you, on ${repo}#${issue}: ${text}`);
-  github.say(repo, issue, text);
-}
-function show(repo: string, issue: number) {
-  console.log(`\n  ${repo}#${issue}  labels: ${github.labels(repo, issue).join(", ")}`);
-  console.log(github.body(repo, issue).replace(/^/gm, "  | "));
-}
-
-let app = open();
-let stop = start(app);
-await app.pollOnce();
-
-title("Two jobs");
-say(APP, 5, "/bellhop build");
-say(INBOX, 3, "/bellhop run");
-await app.pollOnce();
-await wait(300);
-await app.pollOnce();
-show(APP, 5);
-show(INBOX, 3);
-
-title("Answering the question");
-say(APP, 5, "/bellhop retry follow the system");
-await app.pollOnce();
-await wait(200);
-await app.pollOnce();
-show(APP, 5);
-
-title("Bellhop goes down in the middle of a job, and comes back");
-say(APP, 7, "/bellhop build");
-await app.pollOnce();
-await wait(50);
-await stop();
-app = open();
-stop = start(app);
-await app.pollOnce();
-show(APP, 7);
-
-title("Stopping a job");
-say(APP, 7, "/bellhop retry");
-await app.pollOnce();
-await wait(50);
-say(APP, 7, "/bellhop stop");
-await app.pollOnce();
-show(APP, 7);
-
-title("Every comment Bellhop posted on #5");
-for (const reply of github.replies(APP, 5)) console.log(`${reply.replace(/\n+/g, "\n").replace(/^/gm, "  | ")}\n`);
-
-await stop();
+await app.close();
 rmSync(dataDir, { recursive: true });

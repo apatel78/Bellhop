@@ -55,5 +55,8 @@ expect no 169.254.169.254 80 "cloud metadata"
 expect no "$GATEWAY" 8787 "this server"
 expect yes 169.254.169.254 53 "DNS at the metadata address"
 expect yes 192.0.2.2 80 "the rest of the network"
+local_app() { in_box su -s /bin/sh "$1" -c 'nc -w 2 127.0.0.1 8787 </dev/null' 2>/dev/null | grep -q hi; }
+if local_app root; then echo "ok    root on this server can open the app"; else echo "WRONG root cannot open the app"; failed=1; fi
+if local_app nobody; then echo "WRONG another user can open the app"; failed=1; else echo "ok    other users on this server cannot"; fi
 [ "$(in_box iptables -S DOCKER-USER | grep -c BELLHOP-JOBS)" = 1 ] || { echo "WRONG rules were added twice"; failed=1; }
 exit $failed

@@ -61,7 +61,7 @@ try {
       assert.equal(seen.user, String(process.getuid!()));
       assert.equal(seen.cwd, "/work");
       assert.equal(seen.wrote, "yes");
-      assert.equal(seen.memory, String(8 * 1024 ** 3));
+      assert.equal(seen.memory, String(6 * 1024 ** 3));
       assert.equal(seen.cpus, "200000 100000");
       assert.match(seen.caps, /\t0+$/);
       assert.notEqual(seen.dns, "no");

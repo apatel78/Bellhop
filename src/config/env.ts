@@ -11,8 +11,8 @@ const FORBIDDEN = [
 
 export interface Secrets {
   githubToken: string;
-  /** From "claude setup-token". A dry run does not need it. */
-  claudeToken: string | undefined;
+  /** From "claude setup-token". */
+  claudeToken: string;
 }
 
 export function readSecrets(env: NodeJS.ProcessEnv): Secrets {
@@ -22,5 +22,7 @@ export function readSecrets(env: NodeJS.ProcessEnv): Secrets {
   }
   const githubToken = env.GITHUB_TOKEN?.trim();
   if (!githubToken) throw new StartupError("GITHUB_TOKEN is not set");
-  return { githubToken, claudeToken: env.CLAUDE_CODE_OAUTH_TOKEN?.trim() || undefined };
+  const claudeToken = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  if (!claudeToken) throw new StartupError('CLAUDE_CODE_OAUTH_TOKEN is not set: get one with "claude setup-token"');
+  return { githubToken, claudeToken };
 }

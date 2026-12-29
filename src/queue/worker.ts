@@ -49,7 +49,7 @@ export class Worker {
   async #runOne(job: Job, shutdown: AbortSignal): Promise<void> {
     const abort = new AbortController();
     this.#current = { id: job.id, abort };
-    this.#log(`job ${job.id}: running ${job.kind} for ${job.repo}#${job.issue}`);
+    this.#log(`job ${job.id}: running ${job.kind}${job.issue ? ` for ${job.repo}#${job.issue}` : ""}`);
     try {
       const result = await this.#runJob(job, abort.signal);
       this.#queue.finish(job.id, result);

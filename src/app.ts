@@ -1,24 +1,32 @@
 import { mkdirSync, statfsSync } from "node:fs";
 import { join } from "node:path";
+import { Actions } from "./board/actions.js";
+import { Board } from "./board/board.js";
+import { Outbox } from "./board/outbox.js";
+import { Sync } from "./board/sync.js";
+import { Tickets } from "./board/tickets.js";
 import type { Config } from "./config/config.js";
 import type { GitHub } from "./github/client.js";
 import type { Log, Redact } from "./log.js";
-import { Poller } from "./poller/poller.js";
 import { backUpDaily } from "./queue/backup.js";
-import { Commands } from "./queue/commands.js";
 import { lockFolder, openDatabase, type Db } from "./queue/db.js";
-import { Queue } from "./queue/queue.js";
-import { SqliteStore } from "./queue/sqlite-store.js";
-import { Worker, type RunJob } from "./queue/worker.js";
-import { ACTIVE_LABELS, Reporter } from "./report/reporter.js";
+import { Queue, type Job, type JobResult } from "./queue/queue.js";
+import { Worker } from "./queue/worker.js";
+import type { JobContext } from "./runner/runner.js";
 import { localDate } from "./time.js";
+
+/** Actions are remembered this long, in case one arrives twice. */
+const ACTIONS_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface AppOptions {
   config: Config;
   github: GitHub;
-  /** Holds the database, its lock and backups. */
+  /** Holds the database, its lock, logs and backups. */
   dataDir: string;
-  runJob: RunJob;
+  /** Does the work of a job. Must stop and reject soon after the signal fires. */
+  runJob: (job: Job, signal: AbortSignal, context: JobContext) => Promise<JobResult>;
+  /** Whether runJob can do builds and fixes yet */
+  builds: boolean;
   redact: Redact;
   log: Log;
   now?: () => number;
@@ -27,21 +35,24 @@ export interface AppOptions {
   onNewDay?: (now: number) => Promise<void>;
 }
 
-/** The whole service: polls, queues, runs and reports. */
+/** The whole service, without its web server: reads GitHub, queues, runs and answers. */
 export class App {
   readonly #o: AppOptions;
   readonly #now: () => number;
   readonly #db: Db;
   readonly #unlock: () => void;
-  readonly #poller: Poller;
-  readonly #reporter: Reporter;
+  readonly #outbox: Outbox;
+  readonly #sync: Sync;
   readonly queue: Queue;
   readonly worker: Worker;
+  readonly actions: Actions;
+  readonly board: Board;
 
   constructor(options: AppOptions) {
-    const { config, github, dataDir, runJob, redact, log } = options;
+    const { config, github, dataDir, runJob, builds, redact, log } = options;
     this.#o = options;
     this.#now = options.now ?? Date.now;
+    const now = this.#now;
 
     mkdirSync(dataDir, { recursive: true });
     this.#unlock = lockFolder(dataDir);
@@ -51,30 +62,72 @@ export class App {
       this.#unlock();
       throw error;
     }
+    const db = this.#db;
 
+    const changed = () => this.board.changed();
     this.queue = new Queue({
-      db: this.#db,
+      db,
       config,
-      now: this.#now,
+      now,
+      redact,
       freeBytes: options.freeBytes ?? (() => freeBytes(dataDir)),
       onChange: () => {
         this.worker.wake();
-        void this.#reporter.flush();
+        changed();
       },
       onStop: (jobId) => this.worker.cancel(jobId),
     });
-    this.worker = new Worker({ queue: this.queue, runJob, log });
-    this.#reporter = new Reporter({ db: this.#db, github, queue: this.queue, redact, log });
-    const commands = new Commands({ config, github, queue: this.queue });
-    this.#poller = new Poller({
-      config,
-      github,
-      store: new SqliteStore(this.#db),
+    this.worker = new Worker({
+      queue: this.queue,
       log,
-      now: this.#now,
-      onTrigger: (trigger) => commands.handle(trigger),
-      onNewRepo: (repo) => this.#findLostJobs(repo),
-      onAuthError: () => this.queue.setPause("AUTH_FAILED"),
+      runJob: (job, signal) =>
+        runJob(job, signal, {
+          messages: this.queue.messages(this.queue.siblings(job)),
+          onLimit: (limit) => {
+            this.queue.setService("claude_limit", JSON.stringify({ ...limit, at: new Date(now()).toISOString() }));
+            changed();
+          },
+        }),
+    });
+
+    const tickets = new Tickets({ db, config, queue: this.queue, builds, now, onChange: changed });
+    this.#outbox = new Outbox({
+      db,
+      github,
+      redact,
+      log,
+      now,
+      onChange: changed,
+      onLabelled: (repo, issue, labels) => tickets.setLabels(repo, issue, labels),
+      onFiled: (repo, issue, ticket) => {
+        tickets.add(repo, issue);
+        if (ticket.then === "build") this.actions.buildFiled(repo, issue.number);
+      },
+    });
+    this.#sync = new Sync({ config, github, tickets, log, now, onAuthError: () => this.queue.githubRefusedToken() });
+    this.actions = new Actions({
+      db,
+      config,
+      queue: this.queue,
+      tickets,
+      outbox: this.#outbox,
+      builds,
+      now,
+      onChange: () => {
+        changed();
+        void this.#outbox.flush();
+      },
+    });
+    this.board = new Board({
+      config,
+      queue: this.queue,
+      tickets,
+      outbox: this.#outbox,
+      problems: () => [...this.#sync.problems.values()],
+      tokenExpiresAt: () => github.tokenExpiresAt(),
+      logFolder: join(dataDir, "logs"),
+      builds,
+      now,
     });
     this.queue.recover();
   }
@@ -83,7 +136,7 @@ export class App {
   async run(signal: AbortSignal): Promise<void> {
     const stop = new AbortController();
     const either = AbortSignal.any([signal, stop.signal]);
-    const parts = [this.#poller.run(either, () => this.#afterPoll()), this.worker.run(either)];
+    const parts = [this.#sync.run(either, () => this.#afterPoll()), this.worker.run(either)];
     try {
       await Promise.all(parts);
     } finally {
@@ -94,38 +147,30 @@ export class App {
   }
 
   async pollOnce(): Promise<void> {
-    await this.#poller.pollOnce();
+    await this.#sync.pollOnce();
     await this.#afterPoll();
   }
 
   async close(): Promise<void> {
-    await this.#reporter.flush();
+    await this.#outbox.flush();
     this.#db.close();
     this.#unlock();
   }
 
   async #afterPoll(): Promise<void> {
-    this.queue.setService("last_poll_at", new Date(this.#now()).toISOString());
     this.worker.wake(); // a job's not_before or a pause may have passed
-    await this.#reporter.flush();
+    await this.#outbox.flush();
     try {
       await backUpDaily(this.#db, join(this.#o.dataDir, "backups"), this.#now());
       const today = localDate(this.#now());
       if (this.queue.getService("last_cleanup") !== today) {
         await this.#o.onNewDay?.(this.#now());
+        const old = new Date(this.#now() - ACTIONS_KEPT_MS).toISOString();
+        this.#db.prepare("DELETE FROM actions WHERE received_at < ?").run(old);
         this.queue.setService("last_cleanup", today);
       }
     } catch (error) {
       this.#o.log(`backup or cleanup failed, will try again: ${(error as Error).message}`);
-    }
-  }
-
-  /** A repo with no cursor is new, or this server was rebuilt and lost its database. */
-  async #findLostJobs(repo: string): Promise<void> {
-    for (const label of ACTIVE_LABELS) {
-      for (const issue of await this.#o.github.listLabelledIssues(repo, label)) {
-        if (!issue.pull_request) this.queue.addLost(repo, issue.number, issue.title);
-      }
     }
   }
 }

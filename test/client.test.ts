@@ -17,8 +17,6 @@ async function serve(handle: (req: IncomingMessage, res: ServerResponse, base: s
   return new GitHubClient("tok", { baseUrl: base, writeGapMs });
 }
 
-const SINCE = "2026-01-01T00:00:00Z";
-
 test("follows pages, then reuses them on a 304", async () => {
   const statuses: number[] = [];
   const github = await serve((req, res, base) => {
@@ -29,12 +27,12 @@ test("follows pages, then reuses them on a 304", async () => {
     statuses.push(res.statusCode);
     if (res.statusCode === 304) return res.end();
     if (!second) res.setHeader("link", `<${base}${req.url}&page=2>; rel="next", <${base}/x>; rel="last"`);
-    res.end(JSON.stringify([{ id: second ? 2 : 1 }]));
+    res.end(JSON.stringify([{ number: second ? 2 : 1 }]));
   });
 
-  const first = await github.listComments("o/r", SINCE);
-  expect(first.map((c) => c.id)).toEqual([1, 2]);
-  expect(await github.listComments("o/r", SINCE)).toEqual(first);
+  const first = await github.listOpenIssues("o/r");
+  expect(first.map((c) => c.number)).toEqual([1, 2]);
+  expect(await github.listOpenIssues("o/r")).toEqual(first);
   expect(statuses).toEqual([200, 200, 304, 304]);
 });
 
@@ -48,7 +46,7 @@ test("sends one request at a time", async () => {
       res.end("[]");
     }, 10);
   });
-  await Promise.all([1, 2, 3].map((n) => github.listIssueEvents("o/r", n)));
+  await Promise.all([1, 2, 3].map((n) => github.getPullRequest("o/r", n)));
   expect(most).toBe(1);
 });
 
@@ -88,17 +86,15 @@ test("writes go to the right places", async () => {
       res.end("{}");
     });
   });
-  await github.createComment("o/r", 5, "hi");
-  await github.updateIssueBody("o/r", 5, "new");
-  await github.createLabel("o/r", "bellhop:queued", "9a8c80");
-  await github.addLabel("o/r", 5, "bellhop:queued");
-  await github.removeLabel("o/r", 5, "bellhop:queued");
+  await github.createIssue("o/r", { title: "T", body: "B", labels: [] });
+  await github.createLabel("o/r", "bellhop:ready", "216b35");
+  await github.addLabels("o/r", 5, ["bellhop:ready"]);
+  await github.removeLabel("o/r", 5, "bellhop:ready");
   expect(seen).toEqual([
-    'POST /repos/o/r/issues/5/comments {"body":"hi"}',
-    'PATCH /repos/o/r/issues/5 {"body":"new"}',
-    'POST /repos/o/r/labels {"name":"bellhop:queued","color":"9a8c80"}',
-    'POST /repos/o/r/issues/5/labels {"labels":["bellhop:queued"]}',
-    "DELETE /repos/o/r/issues/5/labels/bellhop%3Aqueued",
+    'POST /repos/o/r/issues {"title":"T","body":"B","labels":[]}',
+    'POST /repos/o/r/labels {"name":"bellhop:ready","color":"216b35"}',
+    'POST /repos/o/r/issues/5/labels {"labels":["bellhop:ready"]}',
+    "DELETE /repos/o/r/issues/5/labels/bellhop%3Aready",
   ]);
 });
 
@@ -111,5 +107,14 @@ test("writes are spaced out, and a label that exists is fine", async () => {
   await github.createLabel("o/r", "a", "000000");
   await github.createLabel("o/r", "a", "000000");
   expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(45);
-  await expect(github.addLabel("o/r", 1, "a")).rejects.toThrow("already_exists");
+  await expect(github.addLabels("o/r", 1, ["a"])).rejects.toThrow("already_exists");
+});
+
+test("learns when the token runs out", async () => {
+  const github = await serve((_, res) =>
+    res.writeHead(200, { "github-authentication-token-expiration": "2027-01-31 06:00:00 UTC" }).end("[]"),
+  );
+  expect(github.tokenExpiresAt()).toBeUndefined();
+  await github.listOpenIssues("o/r");
+  expect(github.tokenExpiresAt()).toBe("2027-01-31T06:00:00.000Z");
 });
