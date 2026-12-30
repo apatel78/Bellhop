@@ -29,11 +29,13 @@ const configSchema = z
     max_turns: z.int().min(1).default(40),
     job_timeout_minutes: z.int().min(1).default(30),
     max_fix_rounds_per_pr: z.int().min(0).default(3),
+    auto_review: z.boolean().default(true),
     models: z
       .strictObject({
         small: model.default("sonnet"),
         medium: model.default("sonnet"),
         large: model.default("opus"),
+        review: model.default("opus"),
         ask: model.default("sonnet"),
       })
       .prefault({}),

@@ -11,6 +11,7 @@ import { requestSchema } from "../src/board/actions.js";
 import type { Config } from "../src/config/config.js";
 import { AuthError, NotFoundError, RateLimitError } from "../src/github/client.js";
 import { createRedactor } from "../src/log.js";
+import { Gone } from "../src/notify/push.js";
 import type { Job, JobResult } from "../src/queue/queue.js";
 import type { JobContext } from "../src/runner/runner.js";
 import { FakeGitHub, STRANGER } from "./fake-github.js";
@@ -32,6 +33,8 @@ let said: string[][];
 let freeBytes: number;
 let newDays: number;
 let stopWorker: (() => Promise<void>) | undefined;
+let sent: { to: string; notice: { title: string; body: string; url: string } }[];
+let deliver: (to: string) => void;
 
 const built: JobResult = {
   state: "pr_open", code: "OK", summary: "Did it.", branch: "bellhop/issue-5-x", pr_url: `https://github.com/${APP}/pull/60`,
@@ -49,6 +52,8 @@ beforeEach(async () => {
   said = [];
   freeBytes = 1e12;
   newDays = 0;
+  sent = [];
+  deliver = () => {};
   runJob = async (job) => (job.kind === "run" ? answered : { ...built, pr_url: `https://github.com/${APP}/pull/${job.issue}0` });
   app = open();
   await app.pollOnce();
@@ -76,6 +81,13 @@ function open() {
     now: () => now,
     freeBytes: () => freeBytes,
     onNewDay: async () => void newDays++,
+    push: {
+      publicKey: "PUBLIC",
+      async send(to, text) {
+        deliver(to.endpoint);
+        sent.push({ to: to.endpoint, notice: JSON.parse(text) });
+      },
+    },
   });
 }
 
@@ -492,7 +504,7 @@ test("a job cut off by a restart is interrupted, not rerun", async () => {
   expect(card(5)).toMatchObject({ needsYou: true, job: { state: "failed", code: "INTERRUPTED" } });
 });
 
-test("jobs run one at a time, oldest first, and a review goes ahead", async () => {
+test("jobs run one at a time, oldest first", async () => {
   let active = 0;
   runJob = async () => {
     expect(++active).toBe(1);
@@ -501,15 +513,13 @@ test("jobs run one at a time, oldest first, and a review goes ahead", async () =
     return answered;
   };
   for (const n of [7, 5]) build(n);
-  app.queue.add({ repo: APP, issue: 8, kind: "review", notes: "", title: "", model: "opus" });
   await settle();
-  expect(ran.map((j) => j.issue)).toEqual([8, 7, 5]);
+  expect(ran.map((j) => j.issue)).toEqual([7, 5]);
 });
 
-test("the daily cap turns jobs away, not reviews, and children wait for tomorrow", async () => {
+test("the daily cap turns jobs away, and children wait for tomorrow", async () => {
   config.max_jobs_per_day = 1;
   const job = { repo: APP, notes: "", title: "", model: "opus" };
-  app.queue.add({ ...job, issue: 7, kind: "review" });
   press({ kind: "ask", repo: null, text: "one" });
   press({ kind: "ask", repo: null, text: "two" });
   app.queue.add({ ...job, issue: 8, kind: "build", parent_issue: 5 });
@@ -520,7 +530,7 @@ test("the daily cap turns jobs away, not reviews, and children wait for tomorrow
   now = Date.parse("2026-06-02T05:00:00Z");
   await app.pollOnce();
   await settle();
-  expect(ran.map((j) => j.kind)).toEqual(["review", "run", "build"]);
+  expect(ran.map((j) => j.kind)).toEqual(["run", "build"]);
 });
 
 test("I can pause the queue and resume it, over a restart too", async () => {
@@ -714,4 +724,166 @@ test("backs up and cleans up once a day, and keeps seven copies", async () => {
   expect(names[0]).toBe("bellhop-2026-06-03.db");
   expect(existsSync(join(dir, "backups", "bellhop-2026-06-09.db"))).toBe(true);
   expect(newDays).toBe(9);
+});
+
+// Reviews on the board
+
+test("a build under review is in Reviewing, and its result stays on the ticket", async () => {
+  let go = () => {};
+  const review = { failure: null, model: "opus", summary: "Fine, SECRET.", fixed: ["a"], open: ["b"] };
+  runJob = async (_, __, context) => {
+    context.onStep("check", "running");
+    context.onStep("check", "done");
+    context.onStep("review", "running");
+    await new Promise<void>((resolve) => (go = resolve));
+    return { ...built, review: JSON.stringify(review) };
+  };
+  build(5);
+  startWorker();
+  await expect.poll(() => card(5).stage).toBe("reviewing");
+  expect(card(5).can).toEqual(["stop"]);
+  go();
+  await settle();
+  expect(card(5)).toMatchObject({ stage: "pr", job: { review: { ...review, summary: "Fine, [hidden]." } } });
+});
+
+test("a review that hits the limit pauses the queue, but the build is done", async () => {
+  runJob = async () => ({ ...built, resumeAt: new Date(now + HOUR).toISOString() });
+  build(5);
+  await settle();
+  expect(card(5).job).toMatchObject({ state: "pr_open", requeueAt: null });
+  expect(app.board.board().pause).toMatchObject({ reason: "USAGE_LIMIT" });
+});
+
+// Notifications
+
+const PHONE = "https://web.push.apple.com/phone";
+const LAPTOP = "https://fcm.googleapis.com/fcm/send/laptop";
+const turnOn = (endpoint: string) => press({ kind: "notify", endpoint, keys: { p256dh: "a", auth: "b" } });
+const news = () => sent.map(({ notice }) => `${notice.title}: ${notice.body} ${notice.url}`);
+
+test.each<[string, Partial<JobResult>, string]>([
+  ["ready", {}, "app #5: The pull request is ready for you."],
+  ["with failing checks", { code: "CHECK_FAILED" }, "app #5: The pull request is open, but the checks fail."],
+  ["a question", { state: "blocked", code: "CLAUDE_BLOCKED", question: "Private?" }, "app #5: Claude has a question for you."],
+  ["blocked", { state: "blocked", code: "NO_CHANGES" }, "app #5: The build stopped and needs you."],
+  ["failed", { state: "failed", code: "MAX_TURNS" }, "app #5: The build failed."],
+])("tells every device that a build is %s, with nothing private", async (_, result, text) => {
+  turnOn(PHONE);
+  turnOn(LAPTOP);
+  turnOn(PHONE); // twice is still one device
+  runJob = async () => ({ ...built, summary: "Private.", ...result }) as JobResult;
+  build(5);
+  await settle();
+  expect(sent.map((s) => s.to).sort()).toEqual([LAPTOP, PHONE]);
+  expect(new Set(news())).toEqual(new Set([`${text} /ticket/${APP}/5`]));
+  expect(JSON.stringify(sent)).not.toMatch(/Private|Issue 5/);
+});
+
+test("questions: only one from Claude is news, and what I stop is not", async () => {
+  turnOn(PHONE);
+  press({ kind: "ask", repo: null, text: "Private?" });
+  await settle();
+  runJob = async () => ({ state: "blocked", code: "CLAUDE_BLOCKED", question: "Which?" });
+  press({ kind: "ask", repo: APP, text: "Private?" });
+  await settle();
+  expect(news()).toEqual(["Question about app: Claude has a question for you. /ask/2"]);
+  runJob = untilAborted;
+  build(5);
+  await untilRunning();
+  press({ kind: "stop", job: card(5).job!.id });
+  await settle();
+  expect(sent).toHaveLength(1);
+});
+
+test("a limit that pauses the queue is told once, over a restart too, and so is its end", async () => {
+  turnOn(PHONE);
+  runJob = async () => ({ state: "blocked", code: "USAGE_LIMIT", summary: "Limit.", resumeAt: new Date(now + HOUR).toISOString() });
+  build(5);
+  await settle();
+  await restart();
+  await app.pollOnce();
+  expect(news()).toEqual(["Bellhop: The queue is paused: your Claude limit was reached. /"]);
+  now += HOUR;
+  await app.pollOnce();
+  expect(news().at(-1)).toBe("Bellhop: The queue is running again. /");
+  expect(sent).toHaveLength(2);
+});
+
+test("my own pause and resume are no news", async () => {
+  turnOn(PHONE);
+  press({ kind: "pause" });
+  press({ kind: "resume" });
+  freeBytes = 1;
+  app.queue.claim();
+  press({ kind: "pause" });
+  press({ kind: "resume" });
+  freeBytes = 1e12;
+  app.queue.claim();
+  expect(news().slice(0, 1)).toEqual(["Bellhop: The queue is paused: the server is low on space. /"]);
+});
+
+test("a job cut off by a restart is told", async () => {
+  turnOn(PHONE);
+  runJob = untilAborted;
+  build(5);
+  startWorker();
+  await untilRunning();
+  await restart();
+  expect(news()).toEqual([`app #5: The build failed. /ticket/${APP}/5`]);
+});
+
+test("a device that is gone is forgotten, one turned off hears nothing, and a test goes to one", async () => {
+  turnOn(PHONE);
+  turnOn(LAPTOP);
+  press({ kind: "testnotify", endpoint: LAPTOP });
+  await expect.poll(() => sent.map((s) => s.to)).toEqual([LAPTOP]);
+  press({ kind: "unnotify", endpoint: LAPTOP });
+  deliver = () => {
+    throw new Gone();
+  };
+  build(5);
+  await settle();
+  await expect.poll(() => query("SELECT count(*) FROM push_subscriptions")).toBe(0);
+  expect(sent).toHaveLength(1);
+  expect(() => press({ kind: "testnotify", endpoint: PHONE })).toThrow(/no longer knows/);
+});
+
+test.each([
+  "http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.com/x", "https://fcm.googleapis.com:8080/x", "https://127.0.0.1/x",
+  "https://a@fcm.googleapis.com/x", "https://evil.com/push.apple.com", "https://169.254.169.254/",
+])("the server sends to push services only, not to %s", (endpoint) => {
+  expect(() => turnOn(endpoint)).toThrow();
+});
+
+// History
+
+test("history counts how builds ended, by model and size", async () => {
+  const usage = { input_tokens: 1000, output_tokens: 200 };
+  runJob = async (job) => {
+    now += job.issue === 5 ? 60_000 : 180_000;
+    return { ...built, ...usage, pr_url: job.pr_url ?? `https://github.com/${APP}/pull/${job.issue}0` };
+  };
+  for (const n of [5, 7]) {
+    github.addPr(APP, n * 10, `bellhop/issue-${n}-x`);
+    build(n);
+  }
+  await settle();
+  press({ kind: "fix", repo: APP, issue: 5, text: "More" });
+  await settle();
+  github.addPr(APP, 50, "bellhop/issue-5-x", { state: "closed", merged_at: new Date(now).toISOString() });
+  await app.pollOnce();
+  runJob = async () => ({ state: "failed", code: "MAX_TURNS" });
+  build(8);
+  await settle();
+  const page = app.board.history(7)!;
+  expect(page.rows).toMatchObject([
+    { kind: "build", model: "sonnet", jobs: 3, merged: 1, fixed: 1, failed: 1, stopped: 0, seconds: 120, tokens: 1200 },
+    { kind: "fix", jobs: 1, merged: 0, seconds: 60 },
+  ]);
+  expect(page).toMatchObject({ total: 4, jobs: [{ issue: 8, state: "failed" }, { kind: "fix" }, { issue: 7, merged: false }, { issue: 5, merged: true, title: "Issue 5" }] });
+  now += 8 * DAY;
+  expect(app.board.history(7)!.total).toBe(0);
+  expect(app.board.history(30)!.total).toBe(4);
+  expect(app.board.history(9999)).toBeUndefined();
 });

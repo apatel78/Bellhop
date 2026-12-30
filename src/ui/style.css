@@ -62,7 +62,7 @@ main { flex: 1; padding: 14px 12px 20px; display: flex; flex-direction: column; 
 .id.split { display: flex; }
 .id.split .repo { overflow: hidden; text-overflow: ellipsis; }
 .id.split .repo + span { flex: none; }
-.size { font-size: 11px; color: var(--soft); border: 1px solid #ddd0b9; border-radius: 8px; padding: 0 6px; }
+.size { font-size: 11px; color: var(--soft); border: 1px solid #ddd0b9; border-radius: 8px; padding: 0 6px; white-space: nowrap; }
 .line { color: var(--soft); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .line.clamp { -webkit-line-clamp: 2; }
 .tag { font: 600 11px var(--mono); border-radius: 9px; padding: 2px 8px; white-space: nowrap; }
@@ -155,3 +155,17 @@ section.card > textarea { width: 100%; box-sizing: border-box; margin-bottom: 8p
 .composer .chip { white-space: nowrap; flex: none; }
 .composer select { flex: 0 1 auto; min-width: 0; }
 @media (max-width: 420px) { .composer .row .chip { padding-inline: 11px; } }
+
+/* Review, history and notifications */
+h4 { font-size: 13px; margin-top: 8px; }
+.plain-list { margin: 4px 0 0; padding-left: 20px; font-size: 13.5px; }
+.plain-list li + li { margin-top: 3px; }
+.review .text { margin-top: 6px; }
+.head-link { color: #ffd98a; font-size: 13px; font-weight: 600; text-decoration: none; min-height: 44px; min-width: 40px; margin: -10px 0; padding: 0 8px; display: flex; align-items: center; justify-content: center; }
+.head-link:last-child { margin-right: -8px; }
+.line.whole { display: block; }
+.plain-list + .line { margin-top: 8px; }
+.jobs { list-style: none; padding-block: 2px; }
+.jobs li { padding: 9px 0; }
+.jobs li + li { border-top: 1px solid var(--line); }
+.jobs a { color: inherit; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; padding: 4px 0; }

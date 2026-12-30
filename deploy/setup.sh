@@ -146,7 +146,25 @@ ask_tokens() {
       *) echo "That does not look right. It is the long text starting with sk-ant-oat, from: claude setup-token" ;;
     esac
   done
-  (umask 077 && printf 'GITHUB_TOKEN=%s\nCLAUDE_CODE_OAUTH_TOKEN=%s\n' "$github_token" "$claude_token" >"$SETTINGS/env.new")
+  (umask 077 && {
+    printf 'GITHUB_TOKEN=%s\nCLAUDE_CODE_OAUTH_TOKEN=%s\n' "$github_token" "$claude_token"
+    sed -n '/^PUSH_/p' "$SETTINGS/env" 2>/dev/null || true
+  } >"$SETTINGS/env.new")
+  mv "$SETTINGS/env.new" "$SETTINGS/env"
+}
+
+# Notifications are signed with these. New ones would silence every device, so they are made once.
+make_push_keys() {
+  grep -q '^PUSH_PRIVATE_KEY=' "$SETTINGS/env" && return
+  (umask 077 && {
+    cat "$SETTINGS/env"
+    node -e '
+      const pair = require("node:crypto").createECDH("prime256v1");
+      pair.generateKeys();
+      const text = (key, size) => Buffer.concat([Buffer.alloc(size - key.length), key]).toString("base64url");
+      console.log(`PUSH_PUBLIC_KEY=${text(pair.getPublicKey(), 65)}\nPUSH_PRIVATE_KEY=${text(pair.getPrivateKey(), 32)}`);
+    '
+  } >"$SETTINGS/env.new")
   mv "$SETTINGS/env.new" "$SETTINGS/env"
 }
 
@@ -205,6 +223,7 @@ settings() {
   usermod -aG docker bellhop # the same as root on this server, which does nothing else
   install -d -m 750 -g bellhop "$SETTINGS"
   if [ ! -s "$SETTINGS/env" ] || [ "${1:-}" = tokens ]; then ask_tokens; fi
+  make_push_keys
   [ -s "$SETTINGS/config.yaml" ] || ask_settings
   chgrp bellhop "$SETTINGS/config.yaml"
   chmod 640 "$SETTINGS/config.yaml"

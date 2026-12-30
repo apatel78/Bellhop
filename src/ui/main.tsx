@@ -7,6 +7,8 @@ import "./style.css";
 import { Component, StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Board } from "./board.tsx";
+import { History } from "./history.tsx";
+import { Notifications } from "./notifications.tsx";
 import { Ask, Ticket } from "./pages.tsx";
 
 function App() {
@@ -21,6 +23,8 @@ function App() {
   if (ask) return <Ask key={path} id={Number(ask[1])} />;
   const ticket = /^\/ticket\/([^/]+\/[^/]+)\/(\d+)$/.exec(path);
   if (ticket) return <Ticket key={path} repo={ticket[1]!} issue={Number(ticket[2])} />;
+  if (path === "/history") return <History />;
+  if (path === "/notifications") return <Notifications />;
   return <Board />;
 }
 

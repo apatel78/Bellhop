@@ -1,8 +1,10 @@
-import type { AskCard, AskPage, Board as BoardView, JobView, LogPage, MessageView, TicketPage } from "../api/types.js";
+import type { AskCard, AskPage, Board as BoardView, HistoryPage, JobView, LogPage, MessageView, TicketPage } from "../api/types.js";
 import type { Config } from "../config/config.js";
+import type { Db } from "../queue/db.js";
 import type { Job, Message, Queue } from "../queue/queue.js";
 import { readLog } from "../runner/job-log.js";
 import { modelChoices } from "./actions.js";
+import { history, HISTORY_DAYS } from "./history.js";
 import type { NewTicket, Outbox } from "./outbox.js";
 import { jobCan, jobView, needsOwner, type Tickets } from "./tickets.js";
 
@@ -10,12 +12,14 @@ const DAY = 24 * 60 * 60 * 1000;
 const TOKEN_WARNING_MS = 14 * DAY;
 
 export interface BoardOptions {
+  db: Db;
   config: Config;
   queue: Queue;
   tickets: Tickets;
   outbox: Outbox;
   problems: () => string[];
   tokenExpiresAt: () => string | undefined;
+  pushKey: string | null;
   logFolder: string;
   now: () => number;
 }
@@ -62,6 +66,7 @@ export class Board {
         title: (JSON.parse(row.payload) as NewTicket).title,
         error: row.error,
       })),
+      pushKey: this.#o.pushKey,
     };
   }
 
@@ -115,6 +120,10 @@ export class Board {
     const lines = readLog(this.#o.logFolder, jobId);
     const expired = !lines && job.finished_at !== null && Date.parse(job.finished_at) < this.#o.now() - 14 * DAY;
     return { expired, lines: (lines ?? []).slice(after), next: lines?.length ?? 0 };
+  }
+
+  history(days: number): HistoryPage | undefined {
+    return HISTORY_DAYS.includes(days) ? history(this.#o.db, days, this.#o.now()) : undefined;
   }
 
   #tokenWarning(): string[] {

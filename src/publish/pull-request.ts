@@ -1,5 +1,5 @@
 import { AuthError, RateLimitError, type GitHub, type PullRequest } from "../github/client.js";
-import type { Check } from "../queue/queue.js";
+import type { Check, Review } from "../queue/queue.js";
 import type { Redact } from "../log.js";
 
 const MAX_TITLE = 256; // GitHub's limit
@@ -17,6 +17,8 @@ interface Result {
   summary: string;
   /** undefined when the repo has no check command */
   check: Check | undefined;
+  /** undefined when none was wanted */
+  review?: Review | undefined;
 }
 
 export const passed = (check: Check | undefined): boolean => check === undefined || check.exit_code === 0;
@@ -40,6 +42,14 @@ export function checkLine(check: Check | undefined): string {
   return `**Checks:** ${result}${more}, from \`${check.command.replaceAll("`", "'").replace(/\s+/g, " ")}\``;
 }
 
+function reviewPart(review: Review | undefined): string {
+  if (!review) return "";
+  if (review.failure !== null) return "**Review:** Not reviewed\n\n";
+  const list = (title: string, items: string[]) =>
+    items.length ? `\n\n${title}:\n\n${items.map((item) => `- ${item.replace(/\s+/g, " ").trim()}`).join("\n")}` : "";
+  return `**Review:** ${review.summary}${list("Fixed in the review", review.fixed)}${list("Still open", review.open)}\n\n`;
+}
+
 const checksPart = (check: Check | undefined) => `${START}\n${checkLine(check)}\n${END}`;
 
 /** Opens and updates Bellhop's pull requests. */
@@ -53,11 +63,11 @@ export class PullRequests {
   }
 
   async open(result: Result, branch: string, base: string): Promise<PullRequest> {
-    const { repo, issue, ticketTitle, summary, check } = result;
+    const { repo, issue, ticketTitle, summary, check, review } = result;
     const draft = !passed(check);
     const text = {
       title: this.#title(NORMAL, ticketTitle),
-      body: this.#redact(`Closes #${issue}\n\n${summary}\n\n${checksPart(check)}`),
+      body: this.#redact(`Closes #${issue}\n\n${summary}\n\n${reviewPart(review)}${checksPart(check)}`),
       head: branch,
       base,
     };

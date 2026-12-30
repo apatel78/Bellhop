@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { Can, CheckView, JobView, LogPage, MessageView, StepView } from "../api/types.ts";
+import type { Can, CheckView, JobView, LogPage, MessageView, ReviewView, StepView } from "../api/types.ts";
 import { get } from "./api.ts";
 import { JobTag, Problem, Tag, Text, useAct, useDraft, useTick } from "./parts.tsx";
-import { checkCounts, clock, duration, KINDS, STEPS } from "./words.ts";
+import { checkCounts, clock, compact, duration, KINDS, STEPS } from "./words.ts";
 
 const LOG_REFRESH_MS = 2000;
 
@@ -38,6 +38,7 @@ export function Thread({ jobs, messages, can, limits }: { jobs: JobView[]; messa
               </div>
             ))}
             {isLast && can.includes("answer") && job.options.length > 0 && <Options job={job} />}
+            {job.review && <Review review={job.review} />}
             {job.check && <Checks check={job.check} />}
             <FollowUps job={job} />
             <Progress job={job} minutes={limits.minutes} />
@@ -85,6 +86,34 @@ function Checks({ check }: { check: CheckView }) {
   );
 }
 
+function Review({ review }: { review: ReviewView }) {
+  const { failure, fixed, open, summary, model } = review;
+  const list = (title: string, items: string[]) =>
+    items.length > 0 && (
+      <>
+        <h4>{title}</h4>
+        <ul className="plain-list">
+          {items.map((item, i) => (
+            <li key={i}>{item}</li>
+          ))}
+        </ul>
+      </>
+    );
+  return (
+    <section className="card review" aria-label="Review">
+      <div className="row">
+        <h3>A second look</h3>
+        <span className="facts">{model}</span>
+        <span className="grow" />
+        {failure !== null ? <Tag tone="amber">Not reviewed</Tag> : open.length ? <Tag tone="amber">{open.length} open</Tag> : <Tag tone="green">{fixed.length ? "Fixed" : "Fine"}</Tag>}
+      </div>
+      <Text>{failure ?? summary}</Text>
+      {list("Fixed", fixed)}
+      {list("Still open", open)}
+    </section>
+  );
+}
+
 function FollowUps({ job }: { job: JobView }) {
   const { busy, error, send } = useAct();
   if (job.followUps.length === 0) return null;
@@ -127,10 +156,11 @@ function Progress({ job, minutes }: { job: JobView; minutes: number }) {
   const [open, setOpen] = useState(false);
   const running = job.state === "running";
   useTick(running);
+  const hadReview = job.steps?.some((step) => step.name === "review"); // it has time of its own
   const facts = [
-    job.startedAt && `${duration(job.startedAt, job.finishedAt)}${running ? ` of ${minutes}m` : ""}`,
+    job.startedAt && `${duration(job.startedAt, job.finishedAt)}${running && !hadReview ? ` of ${minutes}m` : ""}`,
     job.turns !== null && `${job.turns} ${job.turns === 1 ? "turn" : "turns"}`,
-    job.tokens !== null && `${new Intl.NumberFormat(undefined, { notation: "compact" }).format(job.tokens)} tokens`,
+    job.tokens !== null && `${compact(job.tokens)} tokens`,
   ].filter(Boolean);
   return (
     <div className="progress">

@@ -200,6 +200,12 @@ export const MIGRATIONS = [
   ALTER TABLE pulls ADD COLUMN issue_settled INTEGER NOT NULL DEFAULT 0;
   UPDATE pulls SET issue_settled = 1 WHERE state <> 'open';
   `,
+  // What the review of a build found, and the devices that get notifications.
+  `
+  ALTER TABLE jobs ADD COLUMN review TEXT;
+  CREATE INDEX jobs_by_time ON jobs (created_at);
+  CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY, keys TEXT NOT NULL, created_at TEXT NOT NULL);
+  `,
 ];
 
 export function openDatabase(path: string): Db {

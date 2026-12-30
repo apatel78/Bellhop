@@ -37,6 +37,8 @@ server never has to accept connections from the internet. You review and merge e
 | 🛎️ **Build from a button** | Turns a ticket into a branch, a commit and a pull request. |
 | ✅ **Real checks** | Runs your own test command after Claude finishes. If it fails, you get a draft that says so. |
 | 🔍 **A second look** | A fresh Claude session reviews each build before its pull request opens. |
+| 🔔 **Notifications** | Your phone tells you when Claude has a question, a pull request is ready or something failed. |
+| 📈 **History** | What each job took and how it ended, by Claude model and ticket size. |
 | 🧮 **A queue that waits** | A daily limit, a time limit for each job, and a pause when your Claude plan runs out until it resets. |
 | 🐋 **Works with Orca** | Watch jobs, join planning chats or take over a branch from [Orca](https://github.com/stablyai/orca) on your computer. |
 
@@ -64,6 +66,7 @@ Bellhop is designed to add **$0** to a paid Claude subscription.
 | **Server** | An [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) VM, or any Linux machine with 4 GB of RAM that stays on |
 | **Private access** | [Tailscale](https://tailscale.com/pricing) Personal, for non-commercial use |
 | **Issues and pull requests** | GitHub Free |
+| **Notifications** | Web Push, built into phones and browsers, with no account |
 | **Claude** | Your own subscription and its usual limits, with no API key |
 
 When you reach a plan limit, jobs wait instead of billing you, as long as paid usage credits are turned off in your
@@ -75,6 +78,8 @@ Claude account.
 - **Other people's words stay out.** If someone else wrote an issue, Claude sees its text only after you allow it.
 - **You merge.** Bellhop never merges, never force pushes and never pushes to your base branch.
 - **Nothing public.** The server has no open ports. The app works only on your own Tailscale network.
+- **Quiet notifications.** They pass through Apple, Google, Mozilla or Microsoft, encrypted. They name the repo, the ticket number and what
+  happened, never code or questions.
 - **Contained.** Each job runs in its own container, which never gets your GitHub token.
 - **No surprise bills.** A repo with settings that would switch Claude to paid API use is refused.
 
@@ -88,7 +93,7 @@ Claude can run any command inside its container, and that container holds your C
 - [x] The app and board, and asking questions
 - [x] Setup script and [install guide](docs/install.md)
 - [x] Builds, checks, pull requests and fixes
-- [ ] Review before each pull request, notifications and history
+- [x] Review before each pull request, notifications and history
 - [ ] Orca, planning chats and tickets from a plan
 - [ ] Orca in the setup script
 

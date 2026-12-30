@@ -17,6 +17,13 @@ Put what you changed and why in summary, in a few plain sentences. It goes in th
 Put a short title for the commit in commit_title, such as "Fix the login redirect".
 If you notice real problems outside this ticket, do not fix them. Describe up to 3 in follow_ups. Otherwise leave it empty.`;
 
+const REVIEW_RULES = `Check whether the work does what was asked, and look for bugs, missing cases and missing tests. Read the code around it, and run what you need.
+Fix only what is clearly wrong, with the smallest reasonable change, and commit it locally. Only what you commit is kept. Do not restyle, rename or add things nobody asked for. Do not touch .github/ or secrets. Do not push or open PRs.
+Put each thing you fixed and committed in fixed, in one plain sentence. Put real problems you did not fix in open, in one plain sentence each. Leave both empty if the work is fine. Do not list matters of taste.
+Put your verdict in summary, in one or two plain sentences. What you write goes in the pull request, which other people may read, so do not repeat my messages in it.
+If you committed anything, put a short title for it in commit_title. Otherwise leave it empty.
+Set outcome to done, or to blocked if you could not review the work.`;
+
 const conversation = (messages: Message[]) =>
   messages.map((m) => `${m.sender === "me" ? "Me" : "You"}:\n${m.text}`).join("\n\n---\n\n");
 
@@ -33,18 +40,37 @@ export interface BuildPrompt {
   fix?: { diff: string; failure: string | undefined };
 }
 
-export function buildPrompt({ ticket, messages, fix }: BuildPrompt): string {
+function request(ticket: BuildPrompt["ticket"], messages: Message[]): string[] {
   const parts: string[] = [];
   if (ticket) parts.push(`# Ticket\n\n${ticket.title}\n\n${ticket.body}`.trim());
   if (messages.length > 0) parts.push(`# Our conversation about it, oldest first\n\n${conversation(messages)}`);
+  return parts;
+}
+
+/** A long diff is cut short, and says so. */
+function shown(diff: string): string {
+  const cut = diff.length > MAX_DIFF;
+  return `${cut ? ", cut short because it is long. Read the files for the rest" : ""}:\n\n${cut ? diff.slice(0, MAX_DIFF) : diff}`;
+}
+
+export function buildPrompt({ ticket, messages, fix }: BuildPrompt): string {
+  const parts = request(ticket, messages);
   if (fix) {
     const { diff, failure } = fix;
-    const cut = diff.length > MAX_DIFF;
     parts.push(
       `# The pull request so far\n\nThis folder has the pull request's branch checked out. Do what my last message asks, on top of it. ` +
-        `This is its diff${cut ? ", cut short because it is long. Read the files for the rest" : ""}:\n\n${cut ? diff.slice(0, MAX_DIFF) : diff}`,
+        `This is its diff${shown(diff)}`,
     );
     if (failure) parts.push(`# What its checks said last time\n\n${failure}`);
   }
   return [...parts, `# Rules\n\nThis folder is a copy of my repo.\n${BUILD_RULES}`].join("\n\n");
+}
+
+/** For a second look at finished work, in a session that knows nothing of how it was made. */
+export function reviewPrompt({ ticket, messages, diff }: Pick<BuildPrompt, "ticket" | "messages"> & { diff: string }): string {
+  return [
+    ...request(ticket, messages),
+    `# The work to review\n\nSomeone else did this work. This folder has it checked out and committed. This is its diff${shown(diff)}`,
+    `# Rules\n\nThis folder is a copy of my repo. You are reviewing, not building.\n${REVIEW_RULES}`,
+  ].join("\n\n");
 }

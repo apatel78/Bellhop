@@ -32,14 +32,23 @@ export interface Repos {
   startBranch(repo: string, issue: number, title: string, folder: string, signal: AbortSignal): Promise<string>;
   /** What a branch changes. Uses what the last clone fetched. */
   diff(repo: string, base: string, branch: string, signal: AbortSignal): Promise<string>;
-  /** Reads the bundle a container made of its commits. "start" is the commit the job began from. */
+  /**
+   * Reads the bundle a container made of its commits. "start" is the commit they were made on. The same folder can
+   * take a second bundle, made on top of the first.
+   */
   unpack(repo: string, bundle: string, start: string, folder: string, signal: AbortSignal): Promise<Work>;
-  /** Puts all of the work on top of "start" as one commit, and pushes it. */
-  publish(repo: string, work: Work, start: string, branch: string, commit: Commit, signal: AbortSignal): Promise<void>;
+  /** What some unpacked work changes. */
+  workDiff(work: Work, start: string, signal: AbortSignal): Promise<string>;
+  /** Puts the work on top of "start", each part as one commit, and pushes it. All parts are in the same folder. */
+  publish(repo: string, parts: Part[], start: string, branch: string, by: Author, signal: AbortSignal): Promise<void>;
 }
 
-export interface Commit {
+export interface Part {
+  work: Work;
   message: string;
+}
+
+export interface Author {
   name: string;
   email: string;
 }
@@ -87,9 +96,13 @@ export class GitRepos implements Repos {
     return git(["-C", this.#mirror(repo), "diff", "--no-ext-diff", "--no-textconv", range, "--"], signal);
   }
 
+  async workDiff(work: Work, start: string, signal: AbortSignal): Promise<string> {
+    return git(["-C", work.folder, "diff", "--no-ext-diff", "--no-textconv", start, work.commit, "--"], signal);
+  }
+
   async unpack(repo: string, bundle: string, start: string, folder: string, signal: AbortSignal): Promise<Work> {
-    await git(["clone", "--quiet", "--bare", "--shared", "--", this.#mirror(repo), folder], signal);
-    await git(["-C", folder, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags", bundle, "HEAD:refs/bellhop/work"], signal);
+    if (!existsSync(folder)) await git(["clone", "--quiet", "--bare", "--shared", "--", this.#mirror(repo), folder], signal);
+    await git(["-C", folder, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags", bundle, "+HEAD:refs/bellhop/work"], signal);
     const commit = (await git(["-C", folder, "rev-parse", "refs/bellhop/work"], signal)).trim();
     // Each entry is ":<old mode> <new mode> <old id> <new id> <status>", then the file's name.
     const raw = await git(["-C", folder, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", start, commit], signal);
@@ -101,13 +114,15 @@ export class GitRepos implements Repos {
     return { folder, commit, files, hasSecret: named || (await this.#anySecret(folder, ids, signal)) };
   }
 
-  async publish(repo: string, work: Work, start: string, branch: string, commit: Commit, signal: AbortSignal): Promise<void> {
-    const { message, name, email } = commit;
-    const by = {
+  async publish(repo: string, parts: Part[], start: string, branch: string, { name, email }: Author, signal: AbortSignal): Promise<void> {
+    const env = {
       GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email,
     };
-    const made = await git(["-C", work.folder, "commit-tree", `${work.commit}^{tree}`, "-p", start, "-m", message], signal, { env: by });
-    await this.#push(repo, work.folder, made.trim(), branch, signal);
+    let tip = start;
+    for (const { work, message } of parts) {
+      tip = (await git(["-C", work.folder, "commit-tree", `${work.commit}^{tree}`, "-p", tip, "-m", message], signal, { env })).trim();
+    }
+    await this.#push(repo, parts[0]!.work.folder, tip, branch, signal);
   }
 
   /** The only way anything leaves for GitHub: to a bellhop/ branch, and never by force. */

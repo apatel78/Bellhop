@@ -65,6 +65,7 @@ BOX
 echo "--- first run: a wrong Claude token, a repo that is not there, then the right ones"
 printf '%s\n' pretend-github sk-ant-api-wrong sk-ant-oat-pretend 'Sam "S"' octocat/gone octocat/hello '' 'npm ci' 'npm test' n |
   in_box bash /src/deploy/setup.sh
+in_box sh -c 'sha256sum </etc/bellhop/env >/tmp/env-before'
 echo "--- second run: nothing to ask"
 in_box bash /src/deploy/setup.sh </dev/null
 
@@ -77,6 +78,7 @@ expect() { # what command...
 echo "--- after"
 in_box cat /etc/bellhop/config.yaml
 expect "the token file is for root only" sh -c '[ "$(stat -c "%a %U" /etc/bellhop/env)" = "600 root" ]'
+expect "it has keys for notifications, which a second run keeps" sh -c '[ "$(grep -cE "^PUSH_(PUBLIC|PRIVATE)_KEY=[A-Za-z0-9_-]{43,}$" /etc/bellhop/env)" = 2 ] && [ "$(sha256sum </etc/bellhop/env)" = "$(cat /tmp/env-before)" ]'
 expect "other users cannot read the data or settings" sh -c '! setpriv --reuid nobody --clear-groups ls /var/lib/bellhop && ! setpriv --reuid nobody --clear-groups cat /etc/bellhop/config.yaml'
 expect "no token in the logs" sh -c '! journalctl | grep -qE "pretend-github|sk-ant-oat-pretend"'
 expect "the app listens on this server only" sh -c 'ss -ltnH "sport = :8787" | grep -q 127.0.0.1 && ! ss -ltnH "sport = :8787" | grep -qv 127.0.0.1'

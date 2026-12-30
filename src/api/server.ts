@@ -24,7 +24,7 @@ const TYPES: Record<string, string> = {
 const HEADERS = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; " +
-    "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Resource-Policy": "same-origin",
   "Referrer-Policy": "no-referrer",
@@ -112,6 +112,8 @@ export function createAppServer(o: ServerOptions): Server {
         return o.board.ask(number("id"));
       case "/api/log":
         return o.board.log(number("job"), number("after"));
+      case "/api/history":
+        return o.board.history(number("days"));
       default:
         return undefined;
     }

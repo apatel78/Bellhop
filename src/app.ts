@@ -8,6 +8,8 @@ import { Tickets } from "./board/tickets.js";
 import type { Config } from "./config/config.js";
 import type { GitHub } from "./github/client.js";
 import type { Log, Redact } from "./log.js";
+import { Notifier } from "./notify/notifier.js";
+import type { PushSender } from "./notify/push.js";
 import { backUpDaily } from "./queue/backup.js";
 import { lockFolder, openDatabase, type Db } from "./queue/db.js";
 import { Queue, type Job, type JobResult } from "./queue/queue.js";
@@ -27,6 +29,8 @@ export interface AppOptions {
   runJob: (job: Job, signal: AbortSignal, context: JobContext) => Promise<JobResult>;
   redact: Redact;
   log: Log;
+  /** Without it, no notifications are sent. */
+  push?: PushSender | undefined;
   now?: () => number;
   freeBytes?: () => number;
   /** Runs once a day, starting with the first poll. */
@@ -41,6 +45,7 @@ export class App {
   readonly #unlock: () => void;
   readonly #outbox: Outbox;
   readonly #sync: Sync;
+  readonly #notifier: Notifier;
   readonly queue: Queue;
   readonly worker: Worker;
   readonly actions: Actions;
@@ -63,6 +68,7 @@ export class App {
     const db = this.#db;
 
     const changed = () => this.board.changed();
+    this.#notifier = new Notifier({ db, push: options.push, log, now });
     this.queue = new Queue({
       db,
       config,
@@ -72,7 +78,9 @@ export class App {
       onChange: () => {
         this.worker.wake();
         changed();
+        this.#notifier.watchPause(this.queue);
       },
+      onEnded: (job) => this.#notifier.jobEnded(job),
       onStop: (jobId) => this.worker.cancel(jobId),
     });
     this.worker = new Worker({
@@ -113,6 +121,7 @@ export class App {
       queue: this.queue,
       tickets,
       outbox: this.#outbox,
+      notifier: this.#notifier,
       now,
       onChange: () => {
         changed();
@@ -120,12 +129,14 @@ export class App {
       },
     });
     this.board = new Board({
+      db,
       config,
       queue: this.queue,
       tickets,
       outbox: this.#outbox,
       problems: () => [...this.#sync.problems.values()],
       tokenExpiresAt: () => github.tokenExpiresAt(),
+      pushKey: this.#notifier.publicKey,
       logFolder: join(dataDir, "logs"),
       now,
     });
@@ -159,6 +170,7 @@ export class App {
 
   async #afterPoll(): Promise<void> {
     this.worker.wake(); // a job's not_before or a pause may have passed
+    this.#notifier.watchPause(this.queue);
     await this.#outbox.flush();
     try {
       await backUpDaily(this.#db, join(this.#o.dataDir, "backups"), this.#now());

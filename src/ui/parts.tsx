@@ -32,6 +32,22 @@ export const Out = ({ to, children, ...rest }: { to: string; children: ReactNode
   </a>
 );
 
+export function PageHead({ title, sub }: { title: string; sub: ReactNode }) {
+  return (
+    <header className="top">
+      <div className="bar">
+        <Link to="/" className="back" aria-label="Back to the board">
+          ‹
+        </Link>
+        <div className="grow">
+          <h1>{title}</h1>
+          <div className="sub">{sub}</div>
+        </div>
+      </div>
+    </header>
+  );
+}
+
 export const Tag = ({ tone, children }: { tone: Tone; children: ReactNode }) => <span className={`tag ${tone}`}>{children}</span>;
 
 export function JobTag({ job }: { job: JobView }) {

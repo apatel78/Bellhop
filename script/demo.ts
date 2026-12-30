@@ -2,6 +2,7 @@
 // Uses no token, no real repo and no Claude usage. Everything is gone when it stops.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createECDH } from "node:crypto";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +92,23 @@ const containers = {
     }
     await sleep(1500, undefined, { signal });
     const usage = { input_tokens: 18400, output_tokens: 620 };
+    if (stdin.includes("You are reviewing")) {
+      await sleep(2500, undefined, { signal });
+      const file = join(workDir, "change.md");
+      const fixes = existsSync(file);
+      if (fixes) {
+        writeFileSync(file, "Pretend work, corrected\n");
+        await git(workDir, env, "git", "commit", "-qam", "review");
+      }
+      const structured_output = {
+        outcome: "done", commit_title: "Handle an empty list",
+        summary: fixes ? "It does what the ticket asks. One case was missing." : "It does what the ticket asks.",
+        fixed: fixes ? ["An empty list showed the word undefined"] : [],
+        open: fixes ? ["The new screen has no test for very long names"] : [],
+      };
+      say({ type: "result", subtype: "success", is_error: false, num_turns: 5, structured_output, usage });
+      return { exitCode: 0, stderr: "" };
+    }
     if (stdin.includes("# Rules\n\nThis folder is a copy of my repo.\nDo only")) {
       const file = stdin.includes("# The pull request so far") ? "fixed.md" : stdin.includes("About page") ? "about.md" : "change.md";
       const asks = stdin.includes("dark mode") && !stdin.includes("\nMe:\n");
@@ -126,7 +144,13 @@ const containers = {
 const repos = new GitRepos(dataDir, "none", [], { url: () => origin });
 const runner = new Runner({ config, containers, repos, github, dataDir, claudeToken: "none", redact, log });
 
-const app = new App({ config, github, dataDir, redact, log, runJob: (job, signal, context) => runner.run(job, signal, context) });
+// Notifications are printed instead of sent. The key is a real one, so a browser accepts it.
+const pair = createECDH("prime256v1");
+const push = {
+  publicKey: pair.generateKeys("base64url"),
+  send: async (_: unknown, text: string) => log(`notification: ${text}`),
+};
+const app = new App({ config, github, dataDir, redact, log, push, runJob: (job, signal, context) => runner.run(job, signal, context) });
 // One pull request gets merged after Bellhop has seen it.
 await app.pollOnce();
 github.addPr(SITE, 4, "bellhop/issue-3-images", { state: "closed", merged_at: new Date().toISOString() });

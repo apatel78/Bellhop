@@ -13,6 +13,15 @@ export const answerSchema = z.object({
 });
 export type Answer = z.infer<typeof answerSchema>;
 
+/** What a review must answer with. */
+export const reviewSchema = z.object({
+  outcome: z.enum(["done", "blocked"]),
+  summary: z.string(),
+  fixed: z.array(z.string()),
+  open: z.array(z.string()),
+  commit_title: z.string(),
+});
+
 /** The prompt goes in on stdin. Never add --bare: it ignores the subscription token. */
 export function claudeCommand(model: string, maxTurns: number, schema: z.ZodType): string[] {
   // Without $schema, which Claude Code does not need.

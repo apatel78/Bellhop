@@ -7,6 +7,7 @@ import type { Check, Job, JobResult, Message, StepName, StepState } from "../que
 import { Builder } from "./build.js";
 import { answerSchema, claudeCommand, ClaudeStream, type PlanLimit } from "./claude.js";
 import type { Containers } from "./containers.js";
+import { Deadline } from "./deadline.js";
 import { JobLog } from "./job-log.js";
 import { askPrompt, MAX_ANSWER } from "./prompt.js";
 import { billingRisk, type Repos } from "./repos.js";
@@ -52,26 +53,26 @@ export class Runner {
   }
 
   async run(job: Job, stop: AbortSignal, context: JobContext): Promise<JobResult> {
-    if (job.kind === "plan" || job.kind === "review") {
-      // Build steps 6 and 7 bring these.
-      return { state: "blocked", code: "NOT_BUILT_YET", summary: `This version of Bellhop cannot do ${job.kind} jobs yet.` };
+    if (job.kind === "plan") {
+      // Build step 7 brings these.
+      return { state: "blocked", code: "NOT_BUILT_YET", summary: "This version of Bellhop cannot plan yet." };
     }
 
     const { config, dataDir } = this.#o;
-    const deadline = AbortSignal.timeout(config.job_timeout_minutes * 60_000);
+    const deadline = new Deadline(config.job_timeout_minutes * 60_000);
     const folder = join(dataDir, "jobs", String(job.id));
     const log = new JobLog(join(dataDir, "logs"), job.id, this.#o.redact, this.#now);
     log.add("claim", `job ${job.id}`);
     rmSync(folder, { recursive: true, force: true });
     try {
-      const signal = AbortSignal.any([stop, deadline]);
+      const signal = AbortSignal.any([stop, deadline.signal]);
       return job.kind === "run"
         ? await this.#answer(job, folder, log, context, signal)
-        : await this.#builder.run(job, folder, log, context, signal);
+        : await this.#builder.run(job, folder, log, context, signal, deadline);
     } catch (error) {
       if (stop.aborted) {
         log.add("stop", "stopped");
-      } else if (deadline.aborted) {
+      } else if (deadline.signal.aborted) {
         log.add("stop", "out of time");
         return {
           state: "failed",
@@ -83,6 +84,7 @@ export class Runner {
       }
       throw error;
     } finally {
+      deadline.hold();
       rmSync(folder, { recursive: true, force: true });
     }
   }

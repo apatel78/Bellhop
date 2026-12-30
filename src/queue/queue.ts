@@ -4,9 +4,9 @@ import { dayStart } from "../time.js";
 import type { Db } from "./db.js";
 
 /** "run" is what the app calls Ask. */
-export type Kind = "build" | "run" | "fix" | "plan" | "review";
+export type Kind = "build" | "run" | "fix" | "plan";
 export type Size = "small" | "medium" | "large";
-export type FinalState = "pr_open" | "answered" | "planned" | "reviewed" | "blocked" | "failed" | "stopped";
+export type FinalState = "pr_open" | "answered" | "planned" | "blocked" | "failed" | "stopped";
 export type State = "queued" | "running" | FinalState;
 
 export interface Job {
@@ -38,11 +38,12 @@ export interface Job {
   filed_issues: string;
   /** JSON list of FollowUp */
   follow_ups: string;
+  /** JSON of a Review, for a build that got that far */
+  review: string | null;
   fix_round: number | null;
   turns: number | null;
   input_tokens: number | null;
   output_tokens: number | null;
-  reviews_job: number | null;
   not_before: string | null;
   /** When a job blocked by the usage limit goes back in the queue. */
   requeue_at: string | null;
@@ -65,6 +66,7 @@ export type JobResult = { state: FinalState; code: string } & Partial<
     | "options"
     | "filed_issues"
     | "follow_ups"
+    | "review"
     | "branch"
     | "pr_url"
     | "turns"
@@ -72,7 +74,7 @@ export type JobResult = { state: FinalState; code: string } & Partial<
     | "output_tokens"
   >
 > & {
-    /** USAGE_LIMIT only: when the limit resets */
+    /** When the plan's limit resets, if the job ran into it. A blocked job starts again then. */
     resumeAt?: string;
   };
 
@@ -83,7 +85,17 @@ export interface FollowUp {
   filed?: boolean;
 }
 
-export type StepName = "clone" | "branch" | "setup" | "claude" | "check" | "pr";
+/** A second look at a build, by a Claude that did not make it. */
+export interface Review {
+  /** Why there was none, or null */
+  failure: string | null;
+  model: string;
+  summary: string;
+  fixed: string[];
+  open: string[];
+}
+
+export type StepName = "clone" | "branch" | "setup" | "claude" | "check" | "review" | "pr";
 export type StepState = "running" | "done" | "failed";
 
 export interface Step {
@@ -133,6 +145,8 @@ export interface QueueOptions {
   onChange?: () => void;
   /** Called when a running job must be killed. Its state is already "stopped". */
   onStop?: (jobId: number) => void;
+  /** Called after a job ends by itself, so not when the owner stops it. */
+  onEnded?: (job: Job) => void;
 }
 
 /** All job state lives here, with the messages that belong to each job. */
@@ -188,6 +202,12 @@ export class Queue {
     return this.#db
       .prepare<[string], Step>("SELECT * FROM stages WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
       .all(JSON.stringify(jobs.map((job) => job.id)));
+  }
+
+  /** Whether a running job's build is being reviewed right now. */
+  isReviewing(job: Job): boolean {
+    const step = this.steps([job]).at(-1);
+    return job.state === "running" && step?.name === "review" && step.state === "running";
   }
 
   step(jobId: number, name: StepName, state: StepState): void {
@@ -265,23 +285,24 @@ export class Queue {
     return this.get(id)!;
   }
 
-  /** Takes the oldest job that may run now and marks it running. A review goes first. */
+  /** Takes the oldest job that may run now and marks it running. */
   claim(): Job | undefined {
     this.#checkDisk();
     if (this.pause()) return undefined;
     let changed = this.#requeue();
+    const refused: Job[] = [];
     const job = this.#db.transaction(() => {
       for (;;) {
         const next = this.#db
           .prepare<[string], Job>(
             `SELECT * FROM jobs WHERE state = 'queued' AND (not_before IS NULL OR not_before <= ?)
-             ORDER BY kind = 'review' DESC, id LIMIT 1`,
+             ORDER BY id LIMIT 1`,
           )
           .get(this.#at());
         if (!next) return undefined;
         changed = true;
         const at = this.#at();
-        if (next.kind === "review" || this.claimedToday() < this.#o.config.max_jobs_per_day) {
+        if (this.claimedToday() < this.#o.config.max_jobs_per_day) {
           return this.#update(next.id, { state: "running", claimed_at: at, started_at: at, not_before: null });
         }
         if (next.parent_issue !== null) {
@@ -289,15 +310,17 @@ export class Queue {
           const tomorrow = new Date(dayStart(this.#o.now(), 1)).toISOString();
           this.#update(next.id, { not_before: tomorrow });
         } else {
-          this.#end(next.id, {
+          const ended = this.#end(next.id, {
             state: "blocked",
             code: "DAILY_CAP",
             summary: `Today's limit of ${this.#o.config.max_jobs_per_day} jobs is used up. It resets at midnight, Chicago time.`,
           });
+          refused.push(ended);
         }
       }
     })();
     if (changed) this.#o.onChange?.();
+    for (const job of refused) this.#o.onEnded?.(job);
     return job;
   }
 
@@ -334,10 +357,9 @@ export class Queue {
     this.#o.onChange?.();
   }
 
-  /** Reviews are not counted. */
   claimedToday(): number {
     return this.#db
-      .prepare<[string], { n: number }>("SELECT count(*) AS n FROM jobs WHERE claimed_at >= ? AND kind <> 'review'")
+      .prepare<[string], { n: number }>("SELECT count(*) AS n FROM jobs WHERE claimed_at >= ?")
       .get(new Date(dayStart(this.#o.now())).toISOString())!.n;
   }
 
@@ -347,11 +369,11 @@ export class Queue {
 
   /** Records how a job ended. Does nothing if the job was stopped meanwhile. */
   finish(id: number, result: JobResult): void {
-    this.#db.transaction(() => {
+    const ended = this.#db.transaction(() => {
       const job = this.get(id);
-      if (job?.state !== "running") return;
+      if (job?.state !== "running") return undefined;
       const { resumeAt, ...changes } = result;
-      this.#end(id, { ...changes, ...(resumeAt && !job.requeued ? { requeue_at: resumeAt } : {}) });
+      this.#end(id, { ...changes, ...(resumeAt && result.state === "blocked" && !job.requeued ? { requeue_at: resumeAt } : {}) });
       if (resumeAt) this.setService("usage_limit_until", resumeAt);
       if (result.code === "AUTH_FAILED") this.setService("refused_token", "Claude");
       const pr = /\/pull\/(\d+)$/.exec(result.pr_url ?? "")?.[1];
@@ -364,8 +386,10 @@ export class Queue {
           )
           .run(job.repo, Number(pr), job.issue, result.branch ?? job.branch ?? "", result.pr_url, Number(result.code === "CHECK_FAILED"));
       }
+      return this.get(id)!;
     })();
     this.#o.onChange?.();
+    if (ended) this.#o.onEnded?.(ended);
   }
 
   /** Stops a job that is queued, running or waiting to start again. Returns false if it is none of these. */
@@ -396,16 +420,17 @@ export class Queue {
 
   /** At startup: jobs that were running when Bellhop went down have failed, and refused tokens get a new chance. */
   recover(): void {
-    this.#db.transaction(() => {
-      for (const { id } of this.#db.prepare<[], Job>("SELECT * FROM jobs WHERE state = 'running'").all()) {
+    const ended = this.#db.transaction(() => {
+      this.#clear("refused_token");
+      return this.#db.prepare<[], Job>("SELECT * FROM jobs WHERE state = 'running'").all().map(({ id }) =>
         this.#end(id, {
           state: "failed",
           code: "INTERRUPTED",
           summary: "Bellhop restarted while this job was running. Nothing was rerun.",
-        });
-      }
-      this.#clear("refused_token");
+        }),
+      );
     })();
+    for (const job of ended) this.#o.onEnded?.(job);
   }
 
   /** Why nothing new is being started, if so. The one that needs the owner most comes first. */
@@ -427,6 +452,7 @@ export class Queue {
   /** Ends the owner's own pause, or stops waiting for the usage limit. */
   resume(): void {
     this.#clear("paused_by_owner");
+    this.#clear("pause_told"); // the owner knows
     if (this.getService("usage_limit_until")) {
       this.#clear("usage_limit_until");
       this.#db.prepare("UPDATE jobs SET requeue_at = ? WHERE requeue_at IS NOT NULL").run(this.#at());
@@ -469,6 +495,7 @@ export class Queue {
     if (question) changes.question = this.#o.redact(question);
     if (result.options) changes.options = this.#o.redact(result.options);
     if (result.follow_ups) changes.follow_ups = this.#o.redact(result.follow_ups);
+    if (result.review) changes.review = this.#o.redact(result.review);
     // Whatever step it was in did not get done.
     this.#db
       .prepare("UPDATE stages SET state = 'failed', finished_at = ? WHERE job_id = ? AND state = 'running'")

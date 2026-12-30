@@ -24,7 +24,7 @@ test("a placeholder left in a comment still counts", () => {
 
 test("defaults are applied, and empty setup and check are allowed", () => {
   const config = parseConfig(CONFIG_YAML.replace("npm ci", '""').replace("npm test", '""'));
-  expect(config).toMatchObject({ max_turns: 40, paused: false, ui: { port: 8787 }, models: { medium: "sonnet", large: "opus" } });
+  expect(config).toMatchObject({ max_turns: 40, paused: false, ui: { port: 8787 }, models: { medium: "sonnet", large: "opus", review: "opus" }, auto_review: true });
   expect(config.repos[0]).toMatchObject({ setup: "", check: "", image: "bellhop-job" });
 });
 
@@ -58,6 +58,12 @@ test("needs both tokens", () => {
   expect(() => readSecrets({})).toThrow(/GITHUB_TOKEN/);
   expect(() => readSecrets({ GITHUB_TOKEN: "t" })).toThrow(/CLAUDE_CODE_OAUTH_TOKEN/);
   expect(readSecrets({ GITHUB_TOKEN: " t ", CLAUDE_CODE_OAUTH_TOKEN: "c" })).toEqual({ githubToken: "t", claudeToken: "c" });
+});
+
+test("the keys for notifications are optional", () => {
+  const env = { GITHUB_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "c", PUSH_PUBLIC_KEY: "a" };
+  expect(readSecrets(env).pushKeys).toBeUndefined();
+  expect(readSecrets({ ...env, PUSH_PRIVATE_KEY: "b" }).pushKeys).toEqual({ publicKey: "a", privateKey: "b" });
 });
 
 test("the log hides secrets", () => {

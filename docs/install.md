@@ -88,7 +88,9 @@ If your connection drops, connect again and run the last command again. It carri
 
 1. With Tailscale on, open the address the script printed, such as `https://bellhop.tail1234.ts.net`. The first visit can take a minute.
 2. Add it to your home screen: **Share**, **Add to Home Screen** on an iPhone, or the browser menu on Android.
-3. Ask it something about one of your repos.
+3. Open it from the home screen, tap the bell and choose **Turn on**, then **Send a test**. An iPhone allows notifications only for an app opened
+   from the home screen.
+4. Ask it something about one of your repos.
 
 ## 6. Close the front door
 
@@ -108,6 +110,7 @@ If you ever lock yourself out, the server's page in the Oracle console has **Con
 | --- | --- |
 | Update Bellhop | `sudo bash /opt/bellhop/deploy/setup.sh` |
 | Type in new tokens, once a year | `sudo bash /opt/bellhop/deploy/setup.sh tokens` |
+| Turn off reviews, which use some of your Claude limit | Add the line `auto_review: false` to `/etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
 | Add a repo or change a setting | `sudo nano /etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
 | See what it is doing | `sudo journalctl -u bellhop -f` |
 

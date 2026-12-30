@@ -17,7 +17,13 @@ const PRETEND_CLAUDE = `#!/usr/bin/env node
 const { execSync } = require("node:child_process");
 const sh = (c) => { try { return execSync(c, { encoding: "utf8", stdio: "pipe" }).trim(); } catch { return "no"; } };
 const prompt = require("node:fs").readFileSync(0, "utf8");
-if (prompt.includes("# Ticket")) {
+if (prompt.includes("You are reviewing")) {
+  require("node:fs").writeFileSync("made-by-review.txt", "hello");
+  sh("git add -A && git commit -qm reviewed");
+  const structured_output = { outcome: "done", summary: "Fine", fixed: ["A file"], open: [], commit_title: "Add a file" };
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, num_turns: 1, structured_output }));
+}
+else if (prompt.includes("# Ticket")) {
   require("node:fs").writeFileSync("made-by-claude.txt", "hello");
   const git = sh("git add -A && git commit -qm made && git log -1 --format=%ae");
   const structured_output = { outcome: "done", summary: "By " + git, question: "", options: [], commit_title: "Make it", follow_ups: [] };
@@ -87,7 +93,7 @@ try {
       assert.notEqual(seen.dns, "no");
       for (const tool of [seen.git, seen.python, seen.make]) assert.notEqual(tool, "no");
     }),
-    check("a build goes from ticket to pull request, with its checks", async () => {
+    check("a build goes from ticket to pull request, with its checks and a review", async () => {
       const github = new FakeGitHub();
       const config = parseConfig(`
 owner_login: owner
@@ -103,7 +109,8 @@ ui: { host: a.example.ts.net, tailscale_login: a, display_name: a }`);
       });
       assert.equal(result.code, "OK", JSON.stringify(result));
       assert.match(result.summary!, /By 42\+owner@users\.noreply\.github\.com/);
-      assert.equal(git("diff", "--name-only", "main", "bellhop/issue-5-make-a-file").trim(), "made-by-claude.txt");
+      assert.equal(git("diff", "--name-only", "main", "bellhop/issue-5-make-a-file").trim(), "made-by-claude.txt\nmade-by-review.txt");
+      assert.equal(git("rev-list", "--count", "main..bellhop/issue-5-make-a-file").trim(), "2");
       assert.equal(github.prs.size, 1);
     }),
     check("stopping a job kills its container", async () => {

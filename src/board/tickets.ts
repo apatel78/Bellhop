@@ -3,7 +3,7 @@ import type { Can, Card, JobView, PullView, Stage } from "../api/types.js";
 import type { Config } from "../config/config.js";
 import type { Issue, PullRequest, User } from "../github/client.js";
 import type { Db } from "../queue/db.js";
-import type { FollowUp, Job, Queue, Size } from "../queue/queue.js";
+import type { FollowUp, Job, Queue, Review, Size } from "../queue/queue.js";
 import { applyLabels, READY, SIZES, sizeLabel, type LabelChange } from "./outbox.js";
 
 const MERGED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
@@ -198,7 +198,7 @@ export class Tickets {
   }
 
   #stage(ticket: Ticket, job: Job | undefined, pr: PullRow | undefined): Stage {
-    if (job && isActive(job)) return job.kind === "review" ? "reviewing" : job.kind === "plan" ? "planning" : "building";
+    if (job && isActive(job)) return job.kind === "plan" ? "planning" : this.#o.queue.isReviewing(job) ? "reviewing" : "building";
     if (pr?.state === "open") return "pr";
     if (pr?.merged_at && Date.parse(pr.merged_at) > this.#o.now() - MERGED_SHOWN_MS) return "merged";
     return ticket.ready ? "ready" : "planning";
@@ -312,6 +312,7 @@ export function jobView(job: Job): JobView {
     finishedAt: job.finished_at,
     requeueAt: job.requeue_at,
     followUps: (JSON.parse(job.follow_ups) as FollowUp[]).map(({ title, body, filed }) => ({ title, body, filed: filed ?? false })),
+    review: job.review ? (JSON.parse(job.review) as Review) : null,
   };
 }
 

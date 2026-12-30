@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Action, ActionResult } from "../api/types.js";
 import type { Config } from "../config/config.js";
+import type { Notifier } from "../notify/notifier.js";
+import { isPushService } from "../notify/push.js";
 import type { Db } from "../queue/db.js";
 import type { NewJob, Queue, Size } from "../queue/queue.js";
 import { READY, SIZES, sizeLabel, type Outbox } from "./outbox.js";
@@ -20,6 +22,8 @@ const issue = z.int().positive();
 const job = z.int().positive();
 const repo = z.string().max(200);
 const model = z.string().max(100).optional();
+const endpoint = z.string().max(2000).refine(isPushService);
+const base64url = z.string().max(200).regex(/^[A-Za-z0-9_-]+$/);
 
 const actionSchema: z.ZodType<Action> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ticket"), repo, text, then: z.literal("build").optional() }),
@@ -36,6 +40,9 @@ const actionSchema: z.ZodType<Action> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("pause") }),
   z.strictObject({ kind: z.literal("resume") }),
   z.strictObject({ kind: z.literal("dismiss"), filing: z.int().positive() }),
+  z.strictObject({ kind: z.literal("notify"), endpoint, keys: z.strictObject({ p256dh: base64url, auth: base64url }) }),
+  z.strictObject({ kind: z.literal("unnotify"), endpoint }),
+  z.strictObject({ kind: z.literal("testnotify"), endpoint }),
 ]);
 
 /** What a request must look like. Nothing else gets through. */
@@ -47,6 +54,7 @@ export interface ActionsOptions {
   queue: Queue;
   tickets: Tickets;
   outbox: Outbox;
+  notifier: Notifier;
   now: () => number;
   onChange: () => void;
 }
@@ -88,7 +96,7 @@ export class Actions {
   }
 
   #do(action: Action): ActionResult {
-    const { queue, tickets, outbox } = this.#o;
+    const { queue, tickets, outbox, notifier } = this.#o;
     switch (action.kind) {
       case "ticket":
         return this.#newTicket(action);
@@ -146,6 +154,16 @@ export class Actions {
       }
       case "dismiss":
         if (!outbox.dismiss(action.filing)) throw new Refusal("That ticket is no longer waiting.");
+        return {};
+      case "notify":
+        if (!notifier.publicKey) throw new Refusal("This server has no keys for notifications yet. Run its setup script again.");
+        notifier.add(action);
+        return {};
+      case "unnotify":
+        notifier.remove(action.endpoint);
+        return {};
+      case "testnotify":
+        if (!notifier.test(action.endpoint)) throw new Refusal("The server no longer knows this device. Turn notifications off and on again.");
         return {};
     }
   }

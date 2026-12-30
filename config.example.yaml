@@ -10,12 +10,14 @@ repos:                      # allowlist. Nothing else is touched.
 poll_seconds: 60
 max_jobs_per_day: 8         # day = America/Chicago
 max_turns: 40
-job_timeout_minutes: 30     # setup + Claude + check together
+job_timeout_minutes: 30     # setup + Claude + check together. A review gets this long too
 max_fix_rounds_per_pr: 3
-models:                     # Claude Code model for each ticket size, and for Ask
+auto_review: true           # a second Claude session checks each build before its pull request
+models:                     # Claude Code model for each ticket size, for reviews and for Ask
   small: sonnet
   medium: sonnet
   large: opus
+  review: opus
   ask: sonnet
 paused: false               # true stops new claims
 ui:

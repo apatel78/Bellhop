@@ -8,8 +8,8 @@ export type Can = "approve" | "ready" | "unready" | "build" | "fix" | "answer" |
 
 export interface JobView {
   id: number;
-  kind: "build" | "run" | "fix" | "plan" | "review";
-  state: "queued" | "running" | "pr_open" | "answered" | "planned" | "reviewed" | "blocked" | "failed" | "stopped";
+  kind: "build" | "run" | "fix" | "plan";
+  state: "queued" | "running" | "pr_open" | "answered" | "planned" | "blocked" | "failed" | "stopped";
   code: string | null;
   summary: string | null;
   question: string | null;
@@ -24,13 +24,24 @@ export interface JobView {
   requeueAt: string | null;
   /** Problems outside the ticket that Claude noticed */
   followUps: { title: string; body: string; filed: boolean }[];
+  review: ReviewView | null;
   /** On a ticket's own page only */
   steps?: StepView[];
   check?: CheckView | undefined;
 }
 
+/** A second look at a build, by a Claude that did not make it. */
+export interface ReviewView {
+  /** Why there was none, or null */
+  failure: string | null;
+  model: string;
+  summary: string;
+  fixed: string[];
+  open: string[];
+}
+
 export interface StepView {
-  name: "clone" | "branch" | "setup" | "claude" | "check" | "pr";
+  name: "clone" | "branch" | "setup" | "claude" | "check" | "review" | "pr";
   state: "running" | "done" | "failed";
   startedAt: string;
   finishedAt: string | null;
@@ -104,6 +115,8 @@ export interface Board {
   tickets: Card[];
   asks: AskCard[];
   filing: Filing[];
+  /** What a browser needs to ask for notifications. null when the server cannot send any */
+  pushKey: string | null;
 }
 
 export interface MessageView {
@@ -137,6 +150,31 @@ export interface LogPage {
   next: number;
 }
 
+/** Jobs of one kind, by one model, on tickets of one size. */
+export interface HistoryRow {
+  kind: JobView["kind"];
+  model: string | null;
+  size: Size | null;
+  jobs: number;
+  /** Builds only: how many pull requests were merged, and how many needed a fix */
+  merged: number;
+  fixed: number;
+  blocked: number;
+  failed: number;
+  stopped: number;
+  /** For a job that worked: how long it usually took, and how much Claude read and wrote */
+  seconds: number | null;
+  tokens: number | null;
+}
+
+export interface HistoryPage {
+  days: number;
+  rows: HistoryRow[];
+  total: number;
+  /** The newest ones */
+  jobs: (JobView & { repo: string | null; issue: number | null; ask: number | null; title: string; merged: boolean })[];
+}
+
 export type Action =
   | { kind: "ticket"; repo: string; text: string; then?: "build" }
   | { kind: "ask"; repo: string | null; text: string; ask?: number }
@@ -151,7 +189,10 @@ export type Action =
   | { kind: "followup"; job: number; index: number }
   | { kind: "pause" }
   | { kind: "resume" }
-  | { kind: "dismiss"; filing: number };
+  | { kind: "dismiss"; filing: number }
+  | { kind: "notify"; endpoint: string; keys: { p256dh: string; auth: string } }
+  | { kind: "unnotify"; endpoint: string }
+  | { kind: "testnotify"; endpoint: string };
 
 export type ActionKind = Action["kind"];
 

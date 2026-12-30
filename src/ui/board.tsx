@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AskCard, Board as BoardData, Card, Stage } from "../api/types.ts";
 import { useServer } from "./api.ts";
+import { keepDevice } from "./notify.ts";
 import { go, JobTag, Link, Loading, Out, Problem, Tag, Unreachable, useAct, useDraft } from "./parts.tsx";
 import { cardLine, clock, jobLine, pauseText, shortRepo, STAGES } from "./words.ts";
 
@@ -11,6 +12,8 @@ export function Board() {
   const { data: board, error } = useServer<BoardData>("/api/board");
   const [repo, setRepo] = useState(() => localStorage.getItem("repo") ?? ALL);
   const [tab, setTab] = useState<Stage>();
+  const pushKey = board?.pushKey ?? null;
+  useEffect(() => void keepDevice(pushKey), [pushKey]);
   if (!board) return <Loading error={error} />;
 
   const chosen = board.repos.includes(repo) ? repo : ALL;
@@ -31,7 +34,18 @@ export function Board() {
         <div className="bar">
           <span className="avatar">B</span>
           <div className="grow">
-            <h1>Bellhop</h1>
+            <div className="row">
+              <h1>Bellhop</h1>
+              <span className="grow" />
+              <Link to="/history" className="head-link">
+                History
+              </Link>
+              <Link to="/notifications" className="head-link" aria-label="Notifications">
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9M10 20.5a2.2 2.2 0 0 0 4 0" />
+                </svg>
+              </Link>
+            </div>
             <label className="sub">
               At your service, {board.name} ·{" "}
               <select value={chosen} onChange={(e) => choose(e.target.value)} aria-label="Repo to show">
@@ -174,7 +188,7 @@ function TicketCard({ card, showStage }: { card: Card; showStage?: boolean }) {
         {card.size && <span className="size">{card.size}</span>}
         <span className="grow" />
         {showStage && <span className="size">{STAGES.find((s) => s.id === card.stage)!.name}</span>}
-        {card.job && card.stage !== "merged" && !(card.job.state === "pr_open" && card.job.code === "OK") && <JobTag job={card.job} />}
+        {card.job && card.stage !== "merged" && card.job.state !== "pr_open" && <JobTag job={card.job} />}
       </div>
       <h3>
         <Link to={path}>{card.title}</Link>

@@ -21,6 +21,7 @@ export const STEPS: Record<StepView["name"], string> = {
   setup: "Set up",
   claude: "Claude works",
   check: "Run your checks",
+  review: "A second look",
   pr: "Open the pull request",
 };
 
@@ -46,11 +47,17 @@ export function clock(iso: string): string {
 }
 
 export function duration(from: string, to: string | null): string {
-  const seconds = Math.max(0, Math.round(((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000));
+  return span(((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000);
+}
+
+export function span(exact: number): string {
+  const seconds = Math.max(0, Math.round(exact));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
+
+export const compact = (n: number) => new Intl.NumberFormat(undefined, { notation: "compact" }).format(n);
 
 export type Tone = "grey" | "blue" | "green" | "amber" | "red";
 
@@ -73,8 +80,6 @@ export function jobTag(job: JobView): { text: string; tone: Tone } {
       return { text: "Answered", tone: "green" };
     case "planned":
       return { text: "Planned", tone: "green" };
-    case "reviewed":
-      return { text: "Reviewed", tone: "green" };
   }
 }
 
@@ -87,13 +92,24 @@ export function jobLine(job: JobView): string {
   return job.summary ?? "";
 }
 
+/** What the review of a build leaves for the owner to know. */
+function reviewNote(job: JobView | null): string {
+  const review = job?.review;
+  if (!review) return "";
+  if (review.failure !== null) return " It was not reviewed.";
+  const { length } = review.open;
+  return length ? ` The review left ${length === 1 ? "one thing" : `${length} things`} open.` : "";
+}
+
 /** The one line on a ticket's card. */
 export function cardLine(card: Card): string {
   const { job, pr, stage } = card;
+  if (stage === "reviewing") return "A second Claude is looking at the build.";
   if (job && isActive(job)) return jobLine(job);
   if (job && stage === "pr" && ["blocked", "failed", "stopped"].includes(job.state)) return jobLine(job);
   if (stage === "pr" && !pr!.draft && job?.code === "CHECK_FAILED") return `PR #${pr!.number}: the checks fail.`;
-  if (stage === "pr") return pr!.draft ? `Draft PR #${pr!.number}: the checks fail.` : `PR #${pr!.number} is ready for you to review.`;
+  if (stage === "pr" && pr!.draft) return `Draft PR #${pr!.number}: the checks fail.`;
+  if (stage === "pr") return `PR #${pr!.number} is ready for you.${reviewNote(job)}`;
   if (stage === "merged") return `PR #${pr!.number} is merged.`;
   return job ? jobLine(job) : "";
 }
@@ -103,7 +119,6 @@ export const KINDS: Record<JobView["kind"], string> = {
   run: "Question",
   fix: "Fix",
   plan: "Plan",
-  review: "Review",
 };
 
 export function pauseText(pause: { reason: string; token?: string; resumeAt?: string }): string {

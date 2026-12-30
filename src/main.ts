@@ -8,6 +8,7 @@ import { loadConfig, StartupError } from "./config/config.js";
 import { readSecrets } from "./config/env.js";
 import { GitHubClient } from "./github/client.js";
 import { createLog, createRedactor } from "./log.js";
+import { webPush } from "./notify/push.js";
 import { DockerContainers } from "./runner/containers.js";
 import { pruneLogs } from "./runner/job-log.js";
 import { basicAuth, GitRepos } from "./runner/repos.js";
@@ -15,9 +16,9 @@ import { DEFAULT_IMAGE, Runner } from "./runner/runner.js";
 
 async function main(): Promise<void> {
   const { values } = readArgs();
-  const { githubToken, claudeToken } = readSecrets(process.env);
+  const { githubToken, claudeToken, pushKeys } = readSecrets(process.env);
   const config = loadConfig(values.config);
-  const redact = createRedactor([basicAuth(githubToken), githubToken, claudeToken]);
+  const redact = createRedactor([basicAuth(githubToken), githubToken, claudeToken, pushKeys?.privateKey ?? ""]);
   const log = createLog(redact);
 
   const stop = new AbortController();
@@ -27,7 +28,7 @@ async function main(): Promise<void> {
   const dataDir = realpathSync(values["data-dir"]);
   const containers = new DockerContainers(dataDir);
   await containers.prepare([DEFAULT_IMAGE, ...config.repos.map((r) => r.image)]);
-  const repos = new GitRepos(dataDir, githubToken, [claudeToken]);
+  const repos = new GitRepos(dataDir, githubToken, [claudeToken, pushKeys?.privateKey ?? ""]);
   const github = new GitHubClient(githubToken);
   const runner = new Runner({ config, containers, repos, github, dataDir, claudeToken, redact, log });
 
@@ -37,6 +38,7 @@ async function main(): Promise<void> {
     dataDir,
     redact,
     log,
+    push: pushKeys && webPush(pushKeys),
     runJob: (job, signal, context) => runner.run(job, signal, context),
     onNewDay: async (now) => {
       pruneLogs(join(dataDir, "logs"), now);

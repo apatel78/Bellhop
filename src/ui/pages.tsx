@@ -1,25 +1,9 @@
 import { useState } from "react";
 import type { AskPage, Board, Card, Size, TicketPage } from "../api/types.ts";
 import { useServer } from "./api.ts";
-import { Link, Loading, Out, Problem, Tag, Text, Unreachable, useAct, useDraft } from "./parts.tsx";
+import { Loading, Out, PageHead, Problem, Tag, Text, Unreachable, useAct, useDraft } from "./parts.tsx";
 import { Reply, Thread } from "./thread.tsx";
 import { isActive, pauseText, shortRepo, SIZES, STAGES } from "./words.ts";
-
-function PageHead({ title, sub }: { title: string; sub: React.ReactNode }) {
-  return (
-    <header className="top">
-      <div className="bar">
-        <Link to="/" className="back" aria-label="Back to the board">
-          ‹
-        </Link>
-        <div className="grow">
-          <h1>{title}</h1>
-          <div className="sub">{sub}</div>
-        </div>
-      </div>
-    </header>
-  );
-}
 
 const Paused = ({ board }: { board: Board | undefined }) =>
   board?.pause ? <p className="banner paused">{pauseText(board.pause)}</p> : null;
