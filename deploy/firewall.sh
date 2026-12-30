@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keeps job containers away from this server, its private network and the cloud metadata service, and
+# Keeps job containers away from this server, every private network and the cloud metadata service, and
 # other users of this server away from the app.
 # Run as root, after Docker starts and before Bellhop. Safe to run again.
 #
@@ -12,7 +12,8 @@ rm -f "$STAMP"
 
 # Traffic passing through this server. Docker sends all of it to DOCKER-USER first.
 iptables -N BELLHOP-JOBS 2>/dev/null || iptables -F BELLHOP-JOBS
-for range in 100.64.0.0/10 169.254.0.0/16; do # Tailscale devices, cloud metadata
+# Tailscale devices, cloud metadata, then home and office networks
+for range in 100.64.0.0/10 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
   iptables -A BELLHOP-JOBS -d "$range" -p udp --dport 53 -j RETURN # DNS still has to work
   iptables -A BELLHOP-JOBS -d "$range" -p tcp --dport 53 -j RETURN
   iptables -A BELLHOP-JOBS -d "$range" -j DROP

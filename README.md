@@ -63,7 +63,7 @@ Bellhop is designed to add **$0** to a paid Claude subscription.
 
 | | |
 | --- | --- |
-| **Server** | An [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) VM, or any Linux machine with 4 GB of RAM that stays on |
+| **Server** | An [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) VM, or any Linux machine with 4 GB of RAM that stays on. A [Windows PC](docs/windows.md) works for trying it |
 | **Private access** | [Tailscale](https://tailscale.com/pricing) Personal, for non-commercial use |
 | **Issues and pull requests** | GitHub Free |
 | **Notifications** | Web Push, built into phones and browsers, with no account |

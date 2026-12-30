@@ -1,10 +1,12 @@
 #!/bin/sh
 # Runs deploy/setup.sh for real on a fresh Ubuntu 24.04, inside a throwaway container with its own systemd and
 # Docker. Tailscale and GitHub are pretend, and so are the tokens. Downloads about 1 GB, so it takes minutes.
+# With "windows" after it, the box says it is Ubuntu inside Windows. Both can run side by side.
 set -eu
 cd "$(dirname "$0")/.."
 
 BOX=bellhop-setup-check-$$
+WINDOWS=${1:-}
 TMP=$(mktemp -d)
 trap 'docker rm -fv "$BOX" >/dev/null 2>&1; rm -rf "$TMP"' EXIT
 in_box() { docker exec -i "$BOX" "$@"; }
@@ -62,6 +64,15 @@ FAKE
 chmod +x /usr/local/bin/tailscale /usr/local/bin/curl
 BOX
 
+if [ "$WINDOWS" = windows ]; then
+  in_box sh -c 'printf "#!/bin/sh\necho wsl\n" >/usr/local/bin/systemd-detect-virt && chmod +x /usr/local/bin/systemd-detect-virt
+    printf "[user]\ndefault=sam\n[automount]\nenabled = true\n" >/etc/wsl.conf'
+  echo "--- in Windows, the first run only closes off Windows"
+  in_box bash /src/deploy/setup.sh </dev/null | grep "wsl --shutdown"
+  in_box cat /etc/wsl.conf
+  in_box sh -c '! command -v docker' # nothing was installed yet
+fi
+
 echo "--- first run: a wrong Claude token, a repo that is not there, then the right ones"
 printf '%s\n' pretend-github sk-ant-api-wrong sk-ant-oat-pretend 'Sam "S"' octocat/gone octocat/hello '' 'npm ci' 'npm test' n |
   in_box bash /src/deploy/setup.sh
@@ -85,6 +96,11 @@ expect "the app listens on this server only" sh -c 'ss -ltnH "sport = :8787" | g
 expect "Tailscale was joined once" sh -c '[ "$(grep -c "^up" /var/log/fake-tailscale)" = 1 ]'
 expect "a job image user matches bellhop" sh -c '[ "$(docker run --rm bellhop-job id -u)" = "$(id -u bellhop)" ]'
 expect "Claude Code is in the job image" docker run --rm bellhop-job claude --version
+
+if [ "$WINDOWS" = windows ]; then
+  expect "Windows files and programs are closed off, and the rest is kept" sh -c '[ "$(tr -d "\n" </etc/wsl.conf)" = "[user]default=sam[automount]enabled=false[boot]systemd=true[interop]enabled=false" ]'
+  expect "jobs look names up at public servers" sh -c 'docker run --rm --network bellhop-jobs bellhop-job cat /etc/resolv.conf | grep -q "1.1.1.1"'
+fi
 
 app='curl -fsS -H "Host: bellhop.pretend.ts.net" -H "Tailscale-User-Login: me@example.com" http://127.0.0.1:8787/api/board'
 in_box systemctl restart docker

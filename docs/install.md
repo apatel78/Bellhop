@@ -7,6 +7,8 @@ You need a computer with a terminal for the first setup, and a credit or debit c
 
 Already have a Linux machine that stays on? With Ubuntu 24.04, 4 GB of memory and 12 GB of free disk, skip step 1.
 
+Have only a Windows PC for now? Start with [Bellhop on a Windows PC](windows.md) instead.
+
 ## 1. Make the server
 
 1. Sign up at [oracle.com/cloud/free](https://www.oracle.com/cloud/free/). Your home region can't be changed later, and free

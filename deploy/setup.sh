@@ -53,6 +53,45 @@ github() {
   curl -fsS -K "$tmp/github" -H "Accept: application/vnd.github+json" "https://api.github.com$1" 2>"$tmp/error"
 }
 
+# Ubuntu inside Windows (WSL). Guide: docs/windows.md
+in_windows() { [ "$(systemd-detect-virt --container 2>/dev/null)" = wsl ]; }
+
+# Adds a setting to /etc/wsl.conf under its section, unless the section already has it.
+wsl_setting() { # section key value
+  local file=/etc/wsl.conf now
+  touch "$file"
+  now=$(awk -v s="[$1]" -v k="$2" '/^\[/ {on = ($1 == s)} on {split($0, p, "="); gsub(/[ \t]/, "", p[1]); gsub(/[ \t]/, "", p[2]); if (p[1] == k) print p[2]}' "$file" | tail -1)
+  [ "$now" != "$3" ] || return 0
+  awk -v s="[$1]" -v k="$2" -v v="$3" '
+    /^\[/ {on = ($1 == s)}
+    on {split($0, p, "="); gsub(/[ \t]/, "", p[1]); if (p[1] == k) next}
+    {print}
+    $1 == s && !done {print k "=" v; done = 1}
+    END {if (!done) print s "\n" k "=" v}
+  ' "$file" >"$tmp/wsl.conf"
+  cat "$tmp/wsl.conf" >"$file"
+  wsl_changed=1
+}
+
+prepare_windows() {
+  local wsl_changed=
+  wsl_setting boot systemd true
+  # Claude must not reach the files or programs of Windows from here.
+  wsl_setting automount enabled false
+  wsl_setting interop enabled false
+  if [ -n "$wsl_changed" ] || [ ! -d /run/systemd/system ]; then
+    echo "Ubuntu is now closed off from your Windows files. It has to restart for that:"
+    echo "in PowerShell, run: wsl --shutdown"
+    echo "Then open it again and run this script once more."
+    exit 0
+  fi
+  # Windows answers name lookups at an address jobs may not reach, so containers ask public servers.
+  if [ ! -e /etc/docker/daemon.json ]; then
+    install -d -m 755 /etc/docker
+    echo '{ "dns": ["1.1.1.1", "8.8.8.8"] }' >/etc/docker/daemon.json
+  fi
+}
+
 check_server() {
   [ "$(id -u)" = 0 ] || stop "run this with sudo"
   [ -r /etc/os-release ] && . /etc/os-release
@@ -335,6 +374,7 @@ finish() {
 
 main() {
   check_server
+  if in_windows; then prepare_windows; fi
   if [ -z "${BELLHOP_SETUP_CURRENT:-}" ]; then install_packages; fi
   get_code "$@"
   install_node
