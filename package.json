@@ -16,6 +16,7 @@
     "check-firewall": "sh script/check-firewall.sh",
     "check-setup": "sh script/check-setup.sh",
     "check-orca": "tsc -p tsconfig.build.json && sh script/check-orca.sh",
+    "check-screens": "tsc -p tsconfig.build.json && vite build --logLevel warn src/ui && node script/check-screens.mjs",
     "demo": "tsc -p tsconfig.build.json && vite build --logLevel warn src/ui && node script/demo.ts"
   },
   "devEngines": {
@@ -42,6 +43,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^6.4.0",
+    "playwright-core": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

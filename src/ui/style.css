@@ -196,3 +196,5 @@ section.card > .line.whole + textarea { margin-top: 8px; }
   .composer .narrow { display: inline; }
 }
 .chips + .line.whole { margin-top: 8px; }
+.stages { gap: 6px; margin: 8px 0 6px; }
+.stages .chip { padding: 4px 11px; min-height: 32px; font: 600 12px var(--mono); }

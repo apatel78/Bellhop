@@ -451,6 +451,25 @@ test("Build all runs the parts one at a time, each after the one it needs is mer
   expect(ran.at(-1)!.issue).toBe(8);
 });
 
+test("Build all waits while one of the parts is being planned", async () => {
+  await file();
+  on("plan", {}, 7);
+  expect(() => on("buildall")).toThrow("#7 is being planned");
+  expect(app.queue.count("queued")).toBe(0);
+  await tick();
+  on("endplan", {}, 7);
+  on("buildall");
+  expect(app.queue.count("queued")).toBe(3);
+});
+
+test("a token of Orca's own in a chat is hidden, though Bellhop does not know it", async () => {
+  on("plan");
+  await tick();
+  orca.say("s1", `I found sk-ant-oat01-${"a1B2_".repeat(10)} and github_pat_${"x9".repeat(30)}. Which colour?`);
+  await tick();
+  expect(JSON.stringify(page())).toContain("I found [hidden] and [hidden]. Which colour?");
+});
+
 test("Stop all stops every part that is waiting", async () => {
   await file();
   on("buildall");

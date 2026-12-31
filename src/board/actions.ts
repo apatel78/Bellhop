@@ -348,7 +348,10 @@ export class Actions {
   #buildAll(parent: Ticket): void {
     const { queue, tickets } = this.#o;
     let queued = 0;
-    for (const child of tickets.children(parent.repo, parent.issue)) {
+    const children = tickets.children(parent.repo, parent.issue);
+    const planned = children.find((child) => child.open && this.#planning(child));
+    if (planned) throw new Refusal(`#${planned.issue} is being planned. End that planning chat first.`);
+    for (const child of children) {
       const { stage, job } = tickets.card(child);
       if (!child.open || job?.state === "queued" || job?.state === "running" || (stage !== "planning" && stage !== "ready")) continue;
       queue.add({ ...this.#base(child), kind: "build", notes: "", model: this.#model(undefined, child.size), parent_issue: parent.issue, depends_on: JSON.stringify(child.dependsOn) });

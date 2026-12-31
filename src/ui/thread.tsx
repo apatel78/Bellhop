@@ -204,6 +204,7 @@ function Progress({ job, minutes }: { job: JobView; minutes: number }) {
 function Log({ job, live }: { job: number; live: boolean }) {
   const [log, setLog] = useState<LogPage>();
   const [failed, setFailed] = useState(false);
+  const [stage, setStage] = useState<string>();
   const box = useRef<HTMLPreElement>(null);
   useEffect(() => {
     let current = true;
@@ -228,20 +229,33 @@ function Log({ job, live }: { job: number; live: boolean }) {
   useEffect(() => {
     // In braces: newer browsers return a promise here, which React would take for a clean-up function.
     box.current?.scrollTo(0, box.current.scrollHeight);
-  }, [log]);
+  }, [log, stage]);
 
   if (failed && !log) return <p className="none">The log could not be loaded.</p>;
   if (!log) return null;
   if (log.expired) return <p className="none">This log has expired. Logs are kept for 14 days.</p>;
+  const stages = [...new Set(log.lines.map((line) => line.stage))].filter((name) => name in STEPS);
+  const lines = stage ? log.lines.filter((line) => line.stage === stage) : log.lines;
   return (
-    <pre className="log" ref={box} tabIndex={0} aria-label="Run log">
-      {log.lines.map((line, i) => (
-        <span key={i} className={/fail|error|stopped|out of time/i.test(line.message) ? "bad" : ""}>
-          <i>{new Date(line.at).toLocaleTimeString(undefined, { hour12: false })}</i> <b>{line.stage.padEnd(6)}</b> {line.message}
-          {"\n"}
-        </span>
-      ))}
-    </pre>
+    <>
+      {stages.length > 1 && (
+        <div className="chips stages" role="group" aria-label="Show in the log">
+          {[undefined, ...stages].map((name) => (
+            <button key={name ?? "all"} className={name === stage ? "chip on" : "chip"} aria-pressed={name === stage} onClick={() => setStage(name)}>
+              {name ?? "all"}
+            </button>
+          ))}
+        </div>
+      )}
+      <pre className="log" ref={box} tabIndex={0} aria-label="Run log">
+        {lines.map((line, i) => (
+          <span key={i} className={/fail|error|stopped|out of time/i.test(line.message) ? "bad" : ""}>
+            <i>{new Date(line.at).toLocaleTimeString(undefined, { hour12: false })}</i> <b>{line.stage.padEnd(6)}</b> {line.message}
+            {"\n"}
+          </span>
+        ))}
+      </pre>
+    </>
   );
 }
 

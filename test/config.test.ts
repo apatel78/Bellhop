@@ -66,6 +66,15 @@ test("the keys for notifications are optional", () => {
   expect(readSecrets({ ...env, PUSH_PRIVATE_KEY: "b" }).pushKeys).toEqual({ publicKey: "a", privateKey: "b" });
 });
 
+test("text that looks like a token is hidden too, and ordinary words are not", () => {
+  const redact = createRedactor([]);
+  for (const token of [`ghp_${"a1".repeat(18)}`, `gho_${"a1".repeat(18)}`, `github_pat_${"A_1".repeat(20)}`, `sk-ant-oat01-${"a-1".repeat(20)}`]) {
+    expect(redact(`x ${token}, y`)).toBe("x [hidden], y");
+  }
+  const plain = "Paste the token. It starts with sk-ant-oat or github_pat_.";
+  expect(redact(plain)).toBe(plain);
+});
+
 test("the log hides secrets", () => {
   const lines: string[] = [];
   createLog(createRedactor(["tok123", ""]), (line) => lines.push(line))("a tok123 b tok123");

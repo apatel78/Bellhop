@@ -140,7 +140,9 @@ class Build {
 
     if (repo.setup) {
       await this.#step("setup", async () => {
+        this.log.add("setup", repo.setup);
         const { exitCode, output } = await this.#shell(repo.image, work, repo.setup);
+        this.log.add("setup", exitCode === 0 ? "ok" : `fail, exit code ${exitCode}`);
         if (exitCode === 0) return;
         const said = output.tail.split("\n").slice(-12).join("\n");
         this.#end("failed", "SETUP_FAILED", `The setup command failed with exit code ${exitCode}: \`${repo.setup}\`${said ? `\n\n\`\`\`\n${said}\n\`\`\`` : ""}`);
