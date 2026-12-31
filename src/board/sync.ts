@@ -1,5 +1,5 @@
 import type { Config } from "../config/config.js";
-import { AuthError, NotFoundError, RateLimitError, type GitHub } from "../github/client.js";
+import { AuthError, GoneError, NotFoundError, RateLimitError, type GitHub } from "../github/client.js";
 import type { Log } from "../log.js";
 import type { Tickets } from "./tickets.js";
 
@@ -85,6 +85,15 @@ export class Sync {
       } catch (error) {
         if (error instanceof AuthError || error instanceof RateLimitError) throw error;
         this.#o.log(`${repo}#${issue}: could not close it after its merge: ${(error as Error).message}`);
+      }
+    }
+
+    for (const number of tickets.unsettled(repo)) {
+      try {
+        tickets.settle(repo, number, await github.getIssue(repo, number));
+      } catch (error) {
+        if (!(error instanceof NotFoundError || error instanceof GoneError)) throw error;
+        tickets.settle(repo, number, undefined);
       }
     }
 

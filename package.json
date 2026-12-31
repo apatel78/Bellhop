@@ -15,6 +15,7 @@
     "check-docker": "tsc -p tsconfig.build.json && node script/check-docker.ts",
     "check-firewall": "sh script/check-firewall.sh",
     "check-setup": "sh script/check-setup.sh",
+    "check-orca": "tsc -p tsconfig.build.json && sh script/check-orca.sh",
     "demo": "tsc -p tsconfig.build.json && vite build --logLevel warn src/ui && node script/demo.ts"
   },
   "devEngines": {

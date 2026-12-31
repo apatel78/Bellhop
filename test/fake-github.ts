@@ -5,7 +5,7 @@ export const STRANGER: User = { login: "stranger", type: "User" };
 
 /** An in-memory GitHub. It remembers what was written, so tests and the demo can look at it. */
 export class FakeGitHub implements GitHub {
-  issues = new Map<string, Issue & { closed?: boolean }>();
+  issues = new Map<string, Issue & { closed?: boolean; reason?: string }>();
   prs = new Map<string, PullRequest>();
   repoLabels = new Set<string>();
   /** Every write, in order */
@@ -23,8 +23,8 @@ export class FakeGitHub implements GitHub {
     this.issues.set(`${repo}#${number}`, { number, title, body, html_url, user, labels: labels.map((name) => ({ name })) });
   }
 
-  close(repo: string, number: number) {
-    this.issues.get(`${repo}#${number}`)!.closed = true;
+  close(repo: string, number: number, reason = "completed") {
+    Object.assign(this.issues.get(`${repo}#${number}`)!, { closed: true, reason });
   }
 
   addPr(repo: string, number: number, ref: string, more: Partial<PullRequest> = {}) {
@@ -54,6 +54,21 @@ export class FakeGitHub implements GitHub {
     const pr = this.prs.get(`${repo}#${number}`);
     if (!pr) throw new NotFoundError("no such PR");
     return pr;
+  }
+
+  async getIssue(repo: string, number: number) {
+    await this.before(`read ${repo}#${number}`);
+    const issue = this.issues.get(`${repo}#${number}`);
+    if (!issue) throw new NotFoundError("no such issue");
+    return structuredClone({ ...issue, state: issue.closed ? "closed" : "open", state_reason: issue.reason ?? null });
+  }
+
+  async updateIssue(repo: string, number: number, change: { title: string; body: string }) {
+    const call = `edit #${number}`;
+    await this.#write(call);
+    const issue = Object.assign(this.issues.get(`${repo}#${number}`)!, change);
+    this.after(call);
+    return structuredClone(issue);
   }
 
   async createIssue(repo: string, { title, body, labels }: NewIssue) {

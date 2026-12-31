@@ -165,9 +165,25 @@ test("a job past the time limit fails", async () => {
   }
 });
 
-test("kinds that are not built yet say so", async () => {
-  expect(await run({ kind: "plan" })).toMatchObject({ state: "blocked", code: "NOT_BUILT_YET" });
-  expect(ran).toEqual([]);
+const part = (key: number, more: object = {}) => ({ key, title: `Part ${key}`, body: "Do it", size: "small", depends_on: [], ...more });
+const plans = (issues: object[], more: object = {}) => (files = { "README.md": "hi" }, behave = (o) => o.onLine(result({ outcome: "done", question: "", summary: "The plan.", issues, ...more })));
+const planJob = { kind: "plan", repo: "owner/app", issue: 5 } as const;
+
+test("a plan job turns the chat into tickets, and changes nothing", async () => {
+  plans([part(2, { depends_on: [1] }), part(1)]);
+  const planned = await run(planJob, undefined, []);
+  expect(planned).toMatchObject({ state: "planned", code: "OK", summary: "The plan." });
+  expect(JSON.parse(planned.plan!)).toMatchObject({ state: "draft", issues: [{ key: 1 }, { key: 2, depends_on: [1] }] });
+  expect(ran[0]!.stdin).toContain("You are planning, not building.");
+});
+
+test("a plan that is too big, does not fit together or needs an answer files nothing", async () => {
+  plans(Array.from({ length: 9 }, (_, i) => part(i + 1)));
+  expect(await run(planJob)).toMatchObject({ state: "blocked", code: "PLAN_TOO_BIG" });
+  plans([part(1, { depends_on: [7] })]);
+  expect(await run(planJob)).toMatchObject({ state: "failed", code: "BAD_OUTPUT" });
+  plans([], { outcome: "blocked", question: "Which one?" });
+  expect(await run(planJob)).toMatchObject({ state: "blocked", code: "CLAUDE_BLOCKED", question: "Which one?" });
 });
 
 test("logs are kept 14 days", () => {

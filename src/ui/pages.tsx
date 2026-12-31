@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { AskPage, Board, Card, Size, TicketPage } from "../api/types.ts";
 import { useServer } from "./api.ts";
-import { Loading, Out, PageHead, Problem, Tag, Text, Unreachable, useAct, useDraft } from "./parts.tsx";
+import { Parts, PlanBox, TakeoverNote } from "./planning.tsx";
+import { Link, Loading, Out, PageHead, Problem, Tag, Text, Unreachable, useAct, useDraft } from "./parts.tsx";
 import { Reply, Thread } from "./thread.tsx";
 import { isActive, pauseText, shortRepo, SIZES, STAGES } from "./words.ts";
 
@@ -67,6 +68,15 @@ export function Ticket({ repo, issue }: { repo: string; issue: number }) {
         sub={
           <>
             {shortRepo(repo)} #{issue} · {stage.name}
+            {card.parent && (
+              <>
+                {" "}
+                · part of{" "}
+                <Link to={`/ticket/${repo}/${card.parent}`} className="sub-link">
+                  #{card.parent}
+                </Link>
+              </>
+            )}
             {card.size && ` · ${card.size}`}
           </>
         }
@@ -109,11 +119,25 @@ export function Ticket({ repo, issue }: { repo: string; issue: number }) {
               <Out to={pr.url} className={pr.state === "open" ? "chip on" : "chip"}>
                 Open PR ↗
               </Out>
+              {can.includes("takeover") && (
+                <button className="chip" disabled={busy} onClick={() => send({ kind: "takeover", repo, issue })}>
+                  Take over
+                </button>
+              )}
+              {can.includes("handback") && (
+                <button className="chip" disabled={busy} onClick={() => send({ kind: "handback", repo, issue })}>
+                  Hand back
+                </button>
+              )}
             </div>
+            {card.takeover && <TakeoverNote card={card} />}
           </article>
         )}
 
-        <Thread jobs={page.jobs} messages={page.messages} can={can} limits={board.limits} />
+        {card.children.length > 0 && <Parts card={card} />}
+
+        <Thread jobs={page.jobs} messages={page.messages} chats={page.chats} can={can} limits={board.limits} />
+        {can.includes("plan") && <PlanBox card={card} />}
 
         {can.includes("ready") && <SizePicker card={card} onPick={(size) => send({ kind: "ready", repo, issue, size })} busy={busy} />}
         {!answering && (can.includes("build") || can.includes("retry")) && <BuildBox key={`${card.size} ${job?.id}`} card={card} board={board} />}
@@ -121,6 +145,16 @@ export function Ticket({ repo, issue }: { repo: string; issue: number }) {
           {can.includes("stop") && (
             <button className="chip" disabled={busy} onClick={() => send({ kind: "stop", job: job!.id })}>
               Stop
+            </button>
+          )}
+          {can.includes("maketickets") && (
+            <button className={job?.plan?.state === "draft" ? "chip" : "chip on"} disabled={busy} onClick={() => send({ kind: "maketickets", repo, issue })}>
+              {job?.plan?.state === "draft" ? "Make them again" : "Make tickets"}
+            </button>
+          )}
+          {can.includes("endplan") && (
+            <button className="chip" disabled={busy} onClick={() => send({ kind: "endplan", repo, issue })}>
+              End planning
             </button>
           )}
           {can.includes("unready") && (
@@ -131,6 +165,11 @@ export function Ticket({ repo, issue }: { repo: string; issue: number }) {
         </div>
         <Problem>{refused}</Problem>
       </main>
+      {!answering && can.includes("say") && (
+        <footer className="composer">
+          <Reply name={`plan-${repo}-${issue}`} hint="Reply to Claude" button="Send" onSend={async (text) => Boolean(await send({ kind: "say", repo, issue, text }))} />
+        </footer>
+      )}
       {(answering || can.includes("fix")) && (
         <footer className="composer">
           <Reply

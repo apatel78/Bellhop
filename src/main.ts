@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createAppServer } from "./api/server.js";
@@ -9,10 +9,14 @@ import { readSecrets } from "./config/env.js";
 import { GitHubClient } from "./github/client.js";
 import { createLog, createRedactor } from "./log.js";
 import { webPush } from "./notify/push.js";
+import { OrcaCli } from "./orca/orca.js";
 import { DockerContainers } from "./runner/containers.js";
 import { pruneLogs } from "./runner/job-log.js";
 import { basicAuth, GitRepos } from "./runner/repos.js";
 import { DEFAULT_IMAGE, Runner } from "./runner/runner.js";
+
+/** Made by setup.sh. Bellhop writes here, and only the user "orca" may read it. */
+const SHARED = "/srv/bellhop";
 
 async function main(): Promise<void> {
   const { values } = readArgs();
@@ -28,9 +32,13 @@ async function main(): Promise<void> {
   const dataDir = realpathSync(values["data-dir"]);
   const containers = new DockerContainers(dataDir);
   await containers.prepare([DEFAULT_IMAGE, ...config.repos.map((r) => r.image)]);
-  const repos = new GitRepos(dataDir, githubToken, [claudeToken, pushKeys?.privateKey ?? ""]);
+  const repos = new GitRepos(dataDir, githubToken, [claudeToken, pushKeys?.privateKey ?? ""], { shared: join(SHARED, "repos") });
+  const hasOrca = config.orca.enabled && existsSync(SHARED);
+  if (config.orca.enabled && !hasOrca) log("this server has no Orca yet, so there is no planning or live view. Run deploy/setup.sh again.");
+  const shownLogs = hasOrca ? join(SHARED, "logs") : undefined;
+  const orca = hasOrca ? new OrcaCli({ environment: config.orca.environment, profile: join(dataDir, "orca") }) : undefined;
   const github = new GitHubClient(githubToken);
-  const runner = new Runner({ config, containers, repos, github, dataDir, claudeToken, redact, log });
+  const runner = new Runner({ config, containers, repos, github, dataDir, shownLogs, claudeToken, redact, log });
 
   const app = new App({
     config,
@@ -39,9 +47,11 @@ async function main(): Promise<void> {
     redact,
     log,
     push: pushKeys && webPush(pushKeys),
+    orca: orca && { orca, repos },
     runJob: (job, signal, context) => runner.run(job, signal, context),
     onNewDay: async (now) => {
       pruneLogs(join(dataDir, "logs"), now);
+      if (shownLogs) pruneLogs(shownLogs, now);
       if (new Date(now).getDay() === 0) await containers.pruneImages();
     },
   });

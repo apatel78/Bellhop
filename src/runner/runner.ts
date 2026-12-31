@@ -5,11 +5,13 @@ import type { Log, Redact } from "../log.js";
 import type { GitHub } from "../github/client.js";
 import type { Check, Job, JobResult, Message, StepName, StepState } from "../queue/queue.js";
 import { Builder } from "./build.js";
+import type { z } from "zod";
+import { draftPlan, MAX_PLANNED, planSchema } from "../board/plan.js";
 import { answerSchema, claudeCommand, ClaudeStream, type PlanLimit } from "./claude.js";
 import type { Containers } from "./containers.js";
 import { Deadline } from "./deadline.js";
 import { JobLog } from "./job-log.js";
-import { askPrompt, MAX_ANSWER } from "./prompt.js";
+import { askPrompt, MAX_ANSWER, ticketsPrompt } from "./prompt.js";
 import { billingRisk, type Repos } from "./repos.js";
 
 /** The image for jobs that belong to no repo. */
@@ -21,11 +23,15 @@ export interface RunnerOptions {
   repos: Repos;
   github: GitHub;
   dataDir: string;
+  /** Where plain copies of the logs go, for Orca */
+  shownLogs?: string | undefined;
   claudeToken: string;
   redact: Redact;
   log: Log;
   now?: () => number;
 }
+
+type Used = Pick<JobResult, "turns" | "input_tokens" | "output_tokens">;
 
 /** What a job needs to know from the rest of Bellhop. */
 export interface JobContext {
@@ -33,6 +39,10 @@ export interface JobContext {
   messages: Message[];
   /** The ticket as it is now, for a job that belongs to one */
   ticket?: { title: string; body: string; approved: boolean } | undefined;
+  /** For a plan: what was said in the planning chat */
+  talk?: { from: string; text: string }[] | undefined;
+  /** For a part of a bigger ticket: what was agreed about the whole */
+  plan?: string | undefined;
   /** For a fix: what the last check said, if it failed */
   lastFailure?: string | undefined;
   onLimit: (limit: PlanLimit) => void;
@@ -53,22 +63,17 @@ export class Runner {
   }
 
   async run(job: Job, stop: AbortSignal, context: JobContext): Promise<JobResult> {
-    if (job.kind === "plan") {
-      // Build step 7 brings these.
-      return { state: "blocked", code: "NOT_BUILT_YET", summary: "This version of Bellhop cannot plan yet." };
-    }
-
-    const { config, dataDir } = this.#o;
+    const { config, dataDir, shownLogs } = this.#o;
     const deadline = new Deadline(config.job_timeout_minutes * 60_000);
     const folder = join(dataDir, "jobs", String(job.id));
-    const log = new JobLog(join(dataDir, "logs"), job.id, this.#o.redact, this.#now);
+    const log = new JobLog(join(dataDir, "logs"), job.id, this.#o.redact, this.#now, shownLogs);
     log.add("claim", `job ${job.id}`);
     rmSync(folder, { recursive: true, force: true });
     try {
       const signal = AbortSignal.any([stop, deadline.signal]);
-      return job.kind === "run"
-        ? await this.#answer(job, folder, log, context, signal)
-        : await this.#builder.run(job, folder, log, context, signal, deadline);
+      if (job.kind === "run") return await this.#answer(job, folder, log, context, signal);
+      if (job.kind === "plan") return await this.#plan(job, folder, log, context, signal);
+      return await this.#builder.run(job, folder, log, context, signal, deadline);
     } catch (error) {
       if (stop.aborted) {
         log.add("stop", "stopped");
@@ -85,12 +90,55 @@ export class Runner {
       throw error;
     } finally {
       deadline.hold();
+      log.end();
       rmSync(folder, { recursive: true, force: true });
     }
   }
 
-  /** A question with a written answer. Claude gets a copy of the repo to read, or an empty folder. */
+  /** A question with a written answer. */
   async #answer(job: Job, folder: string, log: JobLog, context: JobContext, signal: AbortSignal): Promise<JobResult> {
+    const model = job.model ?? this.#o.config.models.ask;
+    const outcome = await this.#read(job, folder, log, context, signal, { model, schema: answerSchema, prompt: askPrompt(context.messages, job.repo) });
+    if ("ended" in outcome) return outcome.ended;
+    const { answer, used } = outcome;
+    if (answer.outcome === "blocked") return { ...asks(answer), options: JSON.stringify(answer.options.slice(0, 2)), ...used };
+    if (!answer.summary.trim()) {
+      return { state: "failed", code: "BAD_OUTPUT", summary: "Claude finished, but its answer was empty.", ...used };
+    }
+    return { state: "answered", code: "OK", summary: cut(answer.summary), ...used };
+  }
+
+  /** Turns a planning chat into tickets for the owner to look at. */
+  async #plan(job: Job, folder: string, log: JobLog, context: JobContext, signal: AbortSignal): Promise<JobResult> {
+    const { ticket, talk = [], messages } = context;
+    const prompt = ticketsPrompt({ ticket: ticket?.approved ? ticket : undefined, talk, messages });
+    const outcome = await this.#read(job, folder, log, context, signal, { model: job.model ?? this.#o.config.models.plan, schema: planSchema, prompt });
+    if ("ended" in outcome) return outcome.ended;
+    const { answer, used } = outcome;
+    if (answer.outcome === "blocked") return { ...asks(answer), ...used };
+    if (answer.issues.length > MAX_PLANNED) {
+      return {
+        state: "blocked",
+        code: "PLAN_TOO_BIG",
+        summary: `This came to ${answer.issues.length} tickets, and ${MAX_PLANNED} is the most for one plan. Agree on a smaller first part in the chat, then make tickets again.`,
+        ...used,
+      };
+    }
+    const plan = draftPlan(answer.issues);
+    if (!plan) return { state: "failed", code: "BAD_OUTPUT", summary: "Claude finished, but its tickets did not fit together.", ...used };
+    log.add("claude", `${plan.issues.length} ${plan.issues.length === 1 ? "ticket" : "tickets"}`);
+    return { state: "planned", code: "OK", summary: cut(answer.summary), plan: JSON.stringify(plan), ...used };
+  }
+
+  /** Runs Claude with a copy of the repo to read, or an empty folder, and keeps only what it says. */
+  async #read<T extends { outcome: string }>(
+    job: Job,
+    folder: string,
+    log: JobLog,
+    context: JobContext,
+    signal: AbortSignal,
+    { model, schema, prompt }: { model: string; schema: z.ZodType<T>; prompt: string },
+  ): Promise<{ answer: T; used: Used } | { ended: JobResult }> {
     const { config, containers, repos, claudeToken } = this.#o;
     const repo = config.repos.find((r) => r.full_name === job.repo);
     const workDir = join(folder, "work");
@@ -102,20 +150,14 @@ export class Runner {
         signal.throwIfAborted();
         log.add("clone", "failed");
         this.#o.log(`job ${job.id}: clone failed: ${(error as Error).message}`);
-        return {
-          state: "failed",
-          code: "CLONE_FAILED",
-          summary: `I could not copy the ${repo.base} branch of ${repo.full_name} from GitHub. The details are in the server's log.`,
-        };
+        const summary = `I could not copy the ${repo.base} branch of ${repo.full_name} from GitHub. The details are in the server's log.`;
+        return { ended: { state: "failed", code: "CLONE_FAILED", summary } };
       }
       log.add("clone", "ok");
       const risk = billingRisk(workDir);
       if (risk) {
-        return {
-          state: "blocked",
-          code: "BILLING_RISK",
-          summary: `I did not start Claude, because this repo has a setting that could charge an API account: ${risk}.`,
-        };
+        const summary = `I did not start Claude, because this repo has a setting that could charge an API account: ${risk}.`;
+        return { ended: { state: "blocked", code: "BILLING_RISK", summary } };
       }
     }
 
@@ -123,38 +165,28 @@ export class Runner {
     const { exitCode, stderr } = await containers.run({
       name: `bellhop-job-${job.id}`,
       image: repo?.image ?? DEFAULT_IMAGE,
-      command: claudeCommand(job.model ?? config.models.ask, config.max_turns, answerSchema),
+      command: claudeCommand(model, config.max_turns, schema),
       workDir,
       env: { CLAUDE_CODE_OAUTH_TOKEN: claudeToken },
-      stdin: askPrompt(context.messages, job.repo),
+      stdin: prompt,
       signal,
       onLine: (line) => stream.line(line),
     });
 
-    const outcome = stream.finish(answerSchema, exitCode, this.#now());
+    const outcome = stream.finish(schema, exitCode, this.#now());
     if ("failure" in outcome) {
       log.add("claude", `result: ${outcome.failure.code}`);
       if (stderr.trim()) this.#o.log(`job ${job.id}: claude said: ${stderr.trim()}`);
-      return outcome.failure;
+      return { ended: outcome.failure };
     }
-    const { answer, used } = outcome;
-    log.add("claude", `result: ${answer.outcome}`);
-    if (answer.outcome === "blocked") {
-      return {
-        state: "blocked",
-        code: "CLAUDE_BLOCKED",
-        summary: answer.summary,
-        question: answer.question || "What should I do differently?",
-        options: JSON.stringify(answer.options.slice(0, 2)),
-        ...used,
-      };
-    }
-    if (!answer.summary.trim()) {
-      return { state: "failed", code: "BAD_OUTPUT", summary: "Claude finished, but its answer was empty.", ...used };
-    }
-    return { state: "answered", code: "OK", summary: cut(answer.summary), ...used };
+    log.add("claude", `result: ${outcome.answer.outcome}`);
+    return outcome;
   }
 }
+
+/** Claude needs an answer first. */
+const asks = ({ summary, question }: { summary: string; question: string }) =>
+  ({ state: "blocked", code: "CLAUDE_BLOCKED", summary, question: question || "What should I do differently?" }) as const;
 
 function cut(text: string): string {
   const note = "\n\n(Cut short: the answer was too long.)";

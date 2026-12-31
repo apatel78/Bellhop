@@ -40,6 +40,8 @@ export interface Job {
   follow_ups: string;
   /** JSON of a Review, for a build that got that far */
   review: string | null;
+  /** JSON of a JobPlan, for a plan that came to tickets */
+  plan: string | null;
   fix_round: number | null;
   turns: number | null;
   input_tokens: number | null;
@@ -67,6 +69,7 @@ export type JobResult = { state: FinalState; code: string } & Partial<
     | "filed_issues"
     | "follow_ups"
     | "review"
+    | "plan"
     | "branch"
     | "pr_url"
     | "turns"
@@ -94,6 +97,29 @@ export interface Review {
   fixed: string[];
   open: string[];
 }
+
+/** A ticket Claude proposes. Nothing reaches GitHub until the owner files it. */
+export interface PlannedIssue {
+  key: number;
+  title: string;
+  body: string;
+  size: Size;
+  /** Keys of others in the same plan */
+  depends_on: number[];
+  /** Hidden in the issue, to find it again if GitHub's reply got lost */
+  id: string;
+  /** Its number, once it is on GitHub */
+  issue?: number;
+}
+
+export interface JobPlan {
+  state: "draft" | "filing" | "filed" | "dropped";
+  /** In the order they are filed: each comes after those it depends on */
+  issues: PlannedIssue[];
+}
+
+/** Where a ticket that others wait for stands. */
+export type Dependency = "open" | "done" | "dropped";
 
 export type StepName = "clone" | "branch" | "setup" | "claude" | "check" | "review" | "pr";
 export type StepState = "running" | "done" | "failed";
@@ -141,6 +167,8 @@ export interface QueueOptions {
   redact: Redact;
   /** Free space for jobs */
   freeBytes?: () => number;
+  /** Where another ticket stands, for jobs that wait for it */
+  dependency?: (repo: string, issue: number) => Dependency;
   /** Called after anything is queued or changes state. */
   onChange?: () => void;
   /** Called when a running job must be killed. Its state is already "stopped". */
@@ -255,6 +283,21 @@ export class Queue {
     return found;
   }
 
+  plan(jobId: number): JobPlan | undefined {
+    const plan = this.get(jobId)?.plan;
+    return plan ? (JSON.parse(plan) as JobPlan) : undefined;
+  }
+
+  savePlan(jobId: number, plan: JobPlan): void {
+    this.#update(jobId, { plan: this.#o.redact(JSON.stringify(plan)) });
+    this.#o.onChange?.();
+  }
+
+  /** What was agreed for a ticket that was split up, for the builds of its parts. */
+  agreedPlan(repo: string, issue: number): string | undefined {
+    return this.forTicket(repo, issue).findLast((job) => job.plan && (JSON.parse(job.plan) as JobPlan).state === "filed")?.summary ?? undefined;
+  }
+
   add(job: NewJob): Job {
     const id = this.#db.transaction(() => {
       const all = {
@@ -292,15 +335,22 @@ export class Queue {
     let changed = this.#requeue();
     const refused: Job[] = [];
     const job = this.#db.transaction(() => {
-      for (;;) {
-        const next = this.#db
-          .prepare<[string], Job>(
-            `SELECT * FROM jobs WHERE state = 'queued' AND (not_before IS NULL OR not_before <= ?)
-             ORDER BY id LIMIT 1`,
-          )
-          .get(this.#at());
-        if (!next) return undefined;
+      const queued = this.#db
+        .prepare<[string], Job>("SELECT * FROM jobs WHERE state = 'queued' AND (not_before IS NULL OR not_before <= ?) ORDER BY id")
+        .all(this.#at());
+      for (const next of queued) {
+        const dropped = this.#waitsFor(next, "dropped");
+        if (dropped.length === 0 && this.#waitsFor(next, "open").length > 0) continue;
         changed = true;
+        if (dropped.length > 0) {
+          const ended = this.#end(next.id, {
+            state: "blocked",
+            code: "DEPENDENCY_DROPPED",
+            summary: `This waits for #${dropped[0]}, which was closed without being done. Try again builds it anyway.`,
+          });
+          refused.push(ended);
+          continue;
+        }
         const at = this.#at();
         if (this.claimedToday() < this.#o.config.max_jobs_per_day) {
           return this.#update(next.id, { state: "running", claimed_at: at, started_at: at, not_before: null });
@@ -318,10 +368,16 @@ export class Queue {
           refused.push(ended);
         }
       }
+      return undefined;
     })();
     if (changed) this.#o.onChange?.();
     for (const job of refused) this.#o.onEnded?.(job);
     return job;
+  }
+
+  #waitsFor(job: Job, state: Dependency): number[] {
+    const all = JSON.parse(job.depends_on) as number[];
+    return all.filter((issue) => (this.#o.dependency?.(job.repo!, issue) ?? "done") === state);
   }
 
   /** Puts jobs that waited out the usage limit back in the queue. */
@@ -496,6 +552,7 @@ export class Queue {
     if (result.options) changes.options = this.#o.redact(result.options);
     if (result.follow_ups) changes.follow_ups = this.#o.redact(result.follow_ups);
     if (result.review) changes.review = this.#o.redact(result.review);
+    if (result.plan) changes.plan = this.#o.redact(result.plan);
     // Whatever step it was in did not get done.
     this.#db
       .prepare("UPDATE stages SET state = 'failed', finished_at = ? WHERE job_id = ? AND state = 'running'")

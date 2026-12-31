@@ -1,4 +1,4 @@
-import type { Card, CheckView, JobView, Size, Stage, StepView } from "../api/types.ts";
+import type { Card, CheckView, ChildView, JobView, Size, Stage, StepView } from "../api/types.ts";
 
 export const STAGES: { id: Stage; name: string; empty: string }[] = [
   { id: "planning", name: "Planning", empty: "No tickets here. Type one below, or open an issue on GitHub." },
@@ -101,9 +101,18 @@ function reviewNote(job: JobView | null): string {
   return length ? ` The review left ${length === 1 ? "one thing" : `${length} things`} open.` : "";
 }
 
+const numbers = (issues: number[]) => issues.map((n) => `#${n}`).join(", ");
+
 /** The one line on a ticket's card. */
 export function cardLine(card: Card): string {
-  const { job, pr, stage } = card;
+  const { job, pr, stage, plan, takeover, children } = card;
+  if (job?.state === "queued" && card.waitsFor.length > 0) return `Up next, after ${numbers(card.waitsFor)}.`;
+  if (job?.kind === "plan" && isActive(job)) return "Claude is writing the tickets.";
+  if (job?.plan?.state === "draft") return `${count(job.plan.issues.length, "ticket")} to look at before anything is filed.`;
+  if (plan) return plan.state === "starting" ? "Opening a planning chat." : plan.working ? "Claude is thinking about the plan." : "Claude is waiting for you in the planning chat.";
+  if (takeover && takeover.state !== "failed" && stage === "pr") return `PR #${pr!.number} is in your hands, in Orca.`;
+  if (children.length > 0 && stage !== "pr" && !isActive(job)) return `${childCount(children)}.`;
+  if (card.waitsFor.length > 0 && (stage === "planning" || stage === "ready") && !job) return `Comes after ${numbers(card.waitsFor)}.`;
   if (stage === "reviewing") return "A second Claude is looking at the build.";
   if (job && isActive(job)) return jobLine(job);
   if (job && stage === "pr" && ["blocked", "failed", "stopped"].includes(job.state)) return jobLine(job);
@@ -112,6 +121,32 @@ export function cardLine(card: Card): string {
   if (stage === "pr") return `PR #${pr!.number} is ready for you.${reviewNote(job)}`;
   if (stage === "merged") return `PR #${pr!.number} is merged.`;
   return job ? jobLine(job) : "";
+}
+
+export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+/** How far the parts of a bigger ticket are. Ones closed without being done no longer count. */
+export function childCount(children: ChildView[]): string {
+  const counted = children.filter((child) => !child.dropped);
+  return `${counted.filter((child) => child.done).length} of ${counted.length} merged`;
+}
+
+export function childState(child: ChildView): { text: string; tone: Tone } {
+  if (child.done) return { text: "Merged", tone: "green" };
+  if (child.dropped) return { text: "Dropped", tone: "grey" };
+  if (child.active && child.waitsFor.length > 0) return { text: `After ${numbers(child.waitsFor)}`, tone: "grey" };
+  switch (child.stage) {
+    case "building":
+      return { text: "Building", tone: "blue" };
+    case "reviewing":
+      return { text: "Reviewing", tone: "blue" };
+    case "pr":
+      return { text: "PR open", tone: "green" };
+    case "merged":
+      return { text: "Merged", tone: "green" };
+    default:
+      return { text: "Not started", tone: "grey" };
+  }
 }
 
 export const KINDS: Record<JobView["kind"], string> = {

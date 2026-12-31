@@ -206,6 +206,57 @@ export const MIGRATIONS = [
   CREATE INDEX jobs_by_time ON jobs (created_at);
   CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY, keys TEXT NOT NULL, created_at TEXT NOT NULL);
   `,
+  // Planning, tickets that wait for others, and work that is open in Orca.
+  `
+  DROP TABLE plan_children;
+  ALTER TABLE jobs ADD COLUMN plan TEXT; -- JSON of a JobPlan
+  -- Read from the issue's own text, so they come back from GitHub on a rebuilt server.
+  ALTER TABLE tickets ADD COLUMN parent INTEGER;
+  ALTER TABLE tickets ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE tickets ADD COLUMN closed_as TEXT CHECK (closed_as IN ('done','dropped')); -- NULL while open, or not known yet
+  CREATE TABLE plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('starting','open','closing','closed','failed')),
+    model TEXT NOT NULL,
+    opening TEXT NOT NULL DEFAULT '', -- what the owner said when starting it
+    session TEXT,
+    path TEXT,
+    said TEXT NOT NULL DEFAULT '[]', -- JSON list of Said
+    working INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    outgoing TEXT, -- a message on its way to the chat
+    outgoing_state TEXT CHECK (outgoing_state IN ('waiting','sent','failed')),
+    outgoing_after INTEGER, -- how many messages of the owner's were there before it
+    created_at TEXT NOT NULL,
+    last_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX one_open_plan ON plans (repo, issue) WHERE state IN ('starting','open','closing');
+  CREATE TABLE takeovers (
+    repo TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    pr INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('starting','open','closing','failed')),
+    path TEXT,
+    error TEXT,
+    PRIMARY KEY (repo, issue)
+  );
+  CREATE TABLE new_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    issue INTEGER,
+    kind TEXT NOT NULL CHECK (kind IN ('ticket','labels','edit')),
+    payload TEXT NOT NULL,
+    tried INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO new_outbox SELECT * FROM outbox;
+  DROP TABLE outbox;
+  ALTER TABLE new_outbox RENAME TO outbox;
+  `,
 ];
 
 export function openDatabase(path: string): Db {

@@ -1,22 +1,42 @@
 import { useEffect, useRef, useState } from "react";
-import type { Can, CheckView, JobView, LogPage, MessageView, ReviewView, StepView } from "../api/types.ts";
+import type { Can, ChatView, CheckView, JobView, LogPage, MessageView, ReviewView, StepView } from "../api/types.ts";
 import { get } from "./api.ts";
+import { Chat, PlannedTickets } from "./planning.tsx";
 import { JobTag, Problem, Tag, Text, useAct, useDraft, useTick } from "./parts.tsx";
 import { checkCounts, clock, compact, duration, KINDS, STEPS } from "./words.ts";
 
 const LOG_REFRESH_MS = 2000;
 
 /** Everything said, one attempt after another. */
-export function Thread({ jobs, messages, can, limits }: { jobs: JobView[]; messages: MessageView[]; can: Can[]; limits: { minutes: number } }) {
+export function Thread({
+  jobs,
+  messages,
+  chats = [],
+  can,
+  limits,
+}: {
+  jobs: JobView[];
+  messages: MessageView[];
+  chats?: ChatView[];
+  can: Can[];
+  limits: { minutes: number };
+}) {
   // Something new was said or started: show it, unless this is a first short exchange that fits anyway.
   const end = useRef<HTMLDivElement>(null);
-  const news = `${jobs.length} ${messages.length}`;
+  const chat = chats.at(-1);
+  const news = `${jobs.length} ${messages.length} ${chat?.messages.length} ${chat?.outgoing?.text}`;
+  const open = chat?.state === "starting" || chat?.state === "open";
+  const parts = [
+    ...jobs.map((job) => ({ at: job.createdAt, job, chat: undefined })),
+    ...chats.map((chat) => ({ at: chat.startedAt, chat, job: undefined })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
   useEffect(() => {
-    if (jobs.length > 1) end.current?.scrollIntoView({ block: "end" });
+    if (jobs.length > 1 || (open && chat.messages.length > 1)) end.current?.scrollIntoView({ block: "end" });
   }, [news]);
   return (
     <div className="thread" ref={end}>
-      {jobs.map((job) => {
+      {parts.map(({ job, chat }) => {
+        if (chat) return <Chat key={`chat-${chat.id}`} chat={chat} />;
         const said = messages.filter((m) => m.job === job.id);
         const mine = said.filter((m) => m.from === "me");
         const theirs = said.filter((m) => m.from === "bellhop");
@@ -38,6 +58,7 @@ export function Thread({ jobs, messages, can, limits }: { jobs: JobView[]; messa
               </div>
             ))}
             {isLast && can.includes("answer") && job.options.length > 0 && <Options job={job} />}
+            {job.plan && <PlannedTickets job={job} isLast={isLast} />}
             {job.review && <Review review={job.review} />}
             {job.check && <Checks check={job.check} />}
             <FollowUps job={job} />

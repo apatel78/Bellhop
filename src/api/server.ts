@@ -147,10 +147,12 @@ export function createAppServer(o: ServerOptions): Server {
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
     response.write("data: hello\n\n");
     streams.add(response);
+    const closed = o.board.watch();
     const alive = setInterval(() => response.write(": still here\n\n"), KEEP_ALIVE_MS);
     request.on("close", () => {
       clearInterval(alive);
       streams.delete(response);
+      closed();
     });
   }
 

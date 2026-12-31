@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -37,6 +37,10 @@ export interface Repos {
    * take a second bundle, made on top of the first.
    */
   unpack(repo: string, bundle: string, start: string, folder: string, signal: AbortSignal): Promise<Work>;
+  /** Brings a copy of a repo up to date that Orca can read, and nobody can change. */
+  share(repo: string, base: string, signal: AbortSignal): Promise<void>;
+  /** Like billingRisk, for a branch as the last look at GitHub found it. */
+  settingsRisk(repo: string, branch: string, signal: AbortSignal): Promise<string | undefined>;
   /** What some unpacked work changes. */
   workDiff(work: Work, start: string, signal: AbortSignal): Promise<string>;
   /** Puts the work on top of "start", each part as one commit, and pushes it. All parts are in the same folder. */
@@ -59,19 +63,22 @@ export class GitRepos implements Repos {
   readonly #secrets: string[];
   readonly #url: (repo: string) => string;
   readonly #waitMs: number;
+  readonly #shared: string | undefined;
+  readonly #updating = new Map<string, Promise<unknown>>();
 
   /** "secrets" must never be pushed. */
   constructor(
     dataDir: string,
     githubToken: string,
     secrets: string[] = [],
-    { url = (repo: string) => `https://github.com/${repo}.git`, waitMs = 2000 } = {},
+    { url = (repo: string) => `https://github.com/${repo}.git`, waitMs = 2000, shared }: { url?: (repo: string) => string; waitMs?: number; shared?: string } = {},
   ) {
     this.#mirrors = join(dataDir, "mirrors");
     this.#auth = basicAuth(githubToken);
     this.#secrets = [githubToken, this.#auth, ...secrets].filter(Boolean);
     this.#url = url;
     this.#waitMs = waitMs;
+    this.#shared = shared;
   }
 
   async clone(repo: string, branch: string, folder: string, signal: AbortSignal): Promise<string> {
@@ -94,6 +101,34 @@ export class GitRepos implements Repos {
   async diff(repo: string, base: string, branch: string, signal: AbortSignal): Promise<string> {
     const range = `refs/heads/${base}...refs/heads/${branch}`;
     return git(["-C", this.#mirror(repo), "diff", "--no-ext-diff", "--no-textconv", range, "--"], signal);
+  }
+
+  async share(repo: string, base: string, signal: AbortSignal): Promise<void> {
+    if (!this.#shared) throw new Error("there is no folder to share repos in");
+    const mirror = await this.#update(repo, signal);
+    const folder = join(this.#shared, `${repo}.git`);
+    if (!existsSync(join(folder, "HEAD"))) {
+      const [owner] = repo.split("/");
+      mkdirSync(join(this.#shared, owner!), { recursive: true });
+      chmodSync(join(this.#shared, owner!), 0o755);
+      const format = (await git(["-C", mirror, "rev-parse", "--show-object-format"], signal)).trim();
+      // The folder around it lets in only Orca. In here everything may be read.
+      await git(["init", "--quiet", "--bare", "--shared=0644", `--object-format=${format}`, "--", folder], signal);
+    }
+    await git(["-C", folder, "fetch", "--quiet", "--no-tags", "--", mirror, "+refs/heads/*:refs/heads/*"], signal);
+    await git(["-C", folder, "symbolic-ref", "HEAD", `refs/heads/${base}`], signal);
+  }
+
+  async settingsRisk(repo: string, branch: string, signal: AbortSignal): Promise<string | undefined> {
+    const mirror = this.#mirror(repo);
+    const list = await git(["-C", mirror, "ls-tree", "-z", `refs/heads/${branch}`, "--", ".claude", ...SETTINGS], signal);
+    for (const entry of list.split("\0").filter(Boolean)) {
+      const [, mode, id, name] = /^(\d+) \w+ (\w+)\t(.*)$/s.exec(entry)!;
+      if (name === ".claude" ? mode !== "040000" : !mode!.startsWith("100")) return `${name}, which is not a plain file or folder`;
+      const risk = name === ".claude" ? undefined : riskIn(name!, await git(["-C", mirror, "cat-file", "blob", id!], signal));
+      if (risk) return risk;
+    }
+    return undefined;
   }
 
   async workDiff(work: Work, start: string, signal: AbortSignal): Promise<string> {
@@ -162,8 +197,14 @@ export class GitRepos implements Repos {
     return join(this.#mirrors, `${repo.replace("/", "__")}.git`);
   }
 
-  /** Brings the local mirror up to date, so each job does not fetch the whole history again. */
-  async #update(repo: string, signal: AbortSignal): Promise<string> {
+  /** Brings the local mirror up to date, so each job does not fetch the whole history again. One at a time per repo. */
+  #update(repo: string, signal: AbortSignal): Promise<string> {
+    const mine = (this.#updating.get(repo) ?? Promise.resolve()).then(() => this.#fetch(repo, signal));
+    this.#updating.set(repo, mine.catch(() => {}));
+    return mine;
+  }
+
+  async #fetch(repo: string, signal: AbortSignal): Promise<string> {
     mkdirSync(this.#mirrors, { recursive: true });
     const mirror = this.#mirror(repo);
     await this.#patiently(signal, async () => {
@@ -239,7 +280,7 @@ export function billingRisk(folder: string): string | undefined {
     const found = lstatSync(join(folder, name), { throwIfNoEntry: false });
     if (found && !(name === ".claude" ? found.isDirectory() : found.isFile())) return `${name}, which is not a plain file or folder`;
   }
-  for (const name of [".claude/settings.json", ".claude/settings.local.json"]) {
+  for (const name of SETTINGS) {
     let source: string;
     try {
       source = readFileSync(join(folder, name), "utf8");
@@ -247,15 +288,22 @@ export function billingRisk(folder: string): string | undefined {
       if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
       return `${name}, which cannot be read`;
     }
-    let settings: { apiKeyHelper?: unknown; env?: object } | null;
-    try {
-      settings = JSON.parse(source) as typeof settings;
-    } catch {
-      return `${name}, which is not valid JSON`;
-    }
-    if (settings?.apiKeyHelper !== undefined) return `apiKeyHelper in ${name}`;
-    const key = Object.keys(settings?.env ?? {}).find((k) => /^(ANTHROPIC_|CLAUDE_CODE_USE_)/i.test(k));
-    if (key) return `${key} in ${name}`;
+    const risk = riskIn(name, source);
+    if (risk) return risk;
   }
   return undefined;
+}
+
+const SETTINGS = [".claude/settings.json", ".claude/settings.local.json"];
+
+function riskIn(name: string, source: string): string | undefined {
+  let settings: { apiKeyHelper?: unknown; env?: object } | null;
+  try {
+    settings = JSON.parse(source) as typeof settings;
+  } catch {
+    return `${name}, which is not valid JSON`;
+  }
+  if (settings?.apiKeyHelper !== undefined) return `apiKeyHelper in ${name}`;
+  const key = Object.keys(settings?.env ?? {}).find((k) => /^(ANTHROPIC_|CLAUDE_CODE_USE_)/i.test(k));
+  return key && `${key} in ${name}`;
 }

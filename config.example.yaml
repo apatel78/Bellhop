@@ -13,13 +13,17 @@ max_turns: 40
 job_timeout_minutes: 30     # setup + Claude + check together. A review gets this long too
 max_fix_rounds_per_pr: 3
 auto_review: true           # a second Claude session checks each build before its pull request
-models:                     # Claude Code model for each ticket size, for reviews and for Ask
+models:                     # Claude Code model for each ticket size, for planning, for reviews and for Ask
   small: sonnet
   medium: sonnet
   large: opus
+  plan: opus
   review: opus
   ask: sonnet
 paused: false               # true stops new claims
+orca:                       # planning chats, live view and Take over. setup.sh installs it
+  enabled: true
+  environment: home         # the name Bellhop saved its pairing under
 ui:
   host: "<<FILL:APP_HOST>>"  # this server's Tailscale name, e.g. bellhop.tail1234.ts.net
   port: 8787                # listens on 127.0.0.1 only

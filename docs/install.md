@@ -63,6 +63,8 @@ Keep both somewhere safe until step 4, then delete that copy.
 **Claude**: on a computer with [Claude Code](https://code.claude.com/docs), run `claude setup-token`, approve it in the browser,
 and copy the token. It starts with `sk-ant-oat` and lasts a year.
 
+Planning chats can use the same Claude token. If you would rather be able to cancel one without the other, run `claude setup-token` a second time.
+
 Also check that paid extra usage is off in your Claude account. Then jobs wait when you reach a plan limit, and nothing is billed.
 
 ## 4. Install
@@ -82,7 +84,7 @@ sudo bash setup.sh
 ```
 
 It shows a link for joining Tailscale, then asks for your tokens, your repos, and the commands that install and test each one.
-Near the end it may show a second link, for turning on HTTPS. Leave Funnel off there, because Funnel makes the app public.
+It also asks for the Claude token for planning: paste a second one, or press Enter to use the first again. Near the end it may show a second link, for turning on HTTPS. Leave Funnel off there, because Funnel makes the app public.
 
 If your connection drops, connect again and run the last command again. It carries on.
 
@@ -106,6 +108,26 @@ The server no longer needs to be reachable from the internet.
 
 If you ever lock yourself out, the server's page in the Oracle console has **Console connection**, which works without a network.
 
+## 7. Connect Orca on your computer or phone, if you like
+
+Planning works in the Bellhop app without this. Connecting [Orca](https://github.com/stablyai/orca) also lets you watch jobs as they run, join the same
+planning chats, and work on a branch you have taken over.
+
+**Computer**
+
+1. With Tailscale on, run `sudo bash /opt/bellhop/deploy/setup.sh pair` on the server. It prints a link.
+2. In Orca, open **Settings**, **Remote hosts**, **Add server**. Paste the link as the **Access link**, and choose **Add server**.
+
+**Phone**: run the same command with `pair phone`, then open the Orca app, choose **Pair** and scan the code. This has not been tried
+over Tailscale yet.
+
+Treat the link like a password: anyone on your Tailscale network who has it can open a terminal on the server.
+
+**Pushing from Orca.** When you press **Take over** on a pull request, its branch opens in Orca and Bellhop leaves it alone until you press **Hand back**.
+What you commit there stays on the server until you push it, and pushing needs a GitHub token of its own. Make one as in step 3, but with only
+**Contents: Read and write**, then run `sudo bash /opt/bellhop/deploy/setup.sh push`. Every Claude chat in Orca can use this token,
+so skip it if you don't need it.
+
 ## Looking after it
 
 | To | Run on the server |
@@ -113,6 +135,9 @@ If you ever lock yourself out, the server's page in the Oracle console has **Con
 | Update Bellhop | `sudo bash /opt/bellhop/deploy/setup.sh` |
 | Type in new tokens, once a year | `sudo bash /opt/bellhop/deploy/setup.sh tokens` |
 | Turn off reviews, which use some of your Claude limit | Add the line `auto_review: false` to `/etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
+| See what is connected to Orca | `sudo bash /opt/bellhop/deploy/setup.sh pair list` |
+| Cut off a lost phone or computer | The same with `pair remove` and its ID from that list. Remove it in the Tailscale console too |
+| Turn off Orca and planning | Set `enabled: false` under `orca:` in `/etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
 | Add a repo or change a setting | `sudo nano /etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
 | See what it is doing | `sudo journalctl -u bellhop -f` |
 

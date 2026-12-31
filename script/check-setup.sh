@@ -20,7 +20,7 @@ git -C "$TMP/code" -c user.name=check -c user.email=check@example.com -c commit.
 
 docker build -q -t bellhop-setup-check - >/dev/null <<'IMAGE'
 FROM ubuntu:24.04
-RUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv dbus iptables curl git >/dev/null
+RUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session libpam-systemd iproute2 iptables curl git >/dev/null
 CMD ["/sbin/init"]
 IMAGE
 docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock -v /var/lib/docker -v /var/lib/containerd \
@@ -37,12 +37,24 @@ iptables -A INPUT -p tcp --dport 22 -j ACCEPT
 iptables -A INPUT -j REJECT --reject-with icmp-host-prohibited
 iptables -A FORWARD -j REJECT --reject-with icmp-host-prohibited
 
+# Tailscale's own address, which has to come back after a reboot, and late
+cat >/etc/systemd/system/pretend-tailnet.service <<'UNIT'
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sleep 3; ip link add tailnet0 type dummy; ip address add 100.64.0.9/32 dev tailnet0; ip link set tailnet0 up'
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable -q --now pretend-tailnet
+
 cat >/usr/local/bin/tailscale <<'FAKE'
 #!/bin/sh
 echo "$*" >>/var/log/fake-tailscale
 case "$1 ${2:-}" in
   "up "*) touch /var/lib/fake-joined ;;
   "funnel status") echo '{}' ;;
+  "ip -4") echo 100.64.0.9 ;;
   "status "*)
     if [ -e /var/lib/fake-joined ]; then
       echo '{"BackendState":"Running","Self":{"DNSName":"bellhop.pretend.ts.net.","UserID":7},"User":{"7":{"LoginName":"me@example.com"}}}'
@@ -74,7 +86,7 @@ if [ "$WINDOWS" = windows ]; then
 fi
 
 echo "--- first run: a wrong Claude token, a repo that is not there, then the right ones"
-printf '%s\n' pretend-github sk-ant-api-wrong sk-ant-oat-pretend 'Sam "S"' octocat/gone octocat/hello '' 'npm ci' 'npm test' n |
+printf '%s\n' pretend-github sk-ant-api-wrong sk-ant-oat-pretend 'Sam "S"' octocat/gone octocat/hello '' 'npm ci' 'npm test' n '' |
   in_box bash /src/deploy/setup.sh
 in_box sh -c 'sha256sum </etc/bellhop/env >/tmp/env-before'
 echo "--- second run: nothing to ask"
@@ -102,6 +114,35 @@ if [ "$WINDOWS" = windows ]; then
   expect "jobs look names up at public servers" sh -c 'docker run --rm --network bellhop-jobs bellhop-job cat /etc/resolv.conf | grep -q "1.1.1.1"'
 fi
 
+as_bellhop='runuser -u bellhop -- env HOME=/var/lib/bellhop/orca ORCA_USER_DATA_PATH=/var/lib/bellhop/orca'
+expect "Orca listens on the Tailscale address only" sh -c 'ss -ltnH "sport = :6768" | grep -qF "100.64.0.9:6768" && ! ss -ltnH "sport = :6768" | grep -qvF "100.64.0.9:6768"'
+expect "Bellhop can use Orca" sh -c "$as_bellhop orca-ide worktree list --environment=home --json | jq -e .ok"
+expect "Orca's user cannot read Bellhop's files" sh -c '! runuser -u orca -- ls /var/lib/bellhop && ! runuser -u orca -- ls /etc/bellhop && ! runuser -u orca -- touch /srv/bellhop/x /srv/bellhop/repos/x && runuser -u orca -- ls /srv/bellhop/repos'
+expect "nor use Docker, sudo or the app" sh -c '! runuser -u orca -- docker ps && ! runuser -u orca -- sudo -n true && ! runuser -u orca -- curl -fsS -m 3 http://127.0.0.1:8787/'
+expect "its token is its own" sh -c '[ "$(stat -c "%a %U" /home/orca/.config/bellhop.env)" = "600 orca" ] && ! runuser -u bellhop -- cat /home/orca/.config/bellhop.env'
+expect "Orca has its token and sends no telemetry" sh -c 'tr "\0" "\n" </proc/$(pgrep -u orca -f "serve --supervise" | head -1)/environ >/tmp/e; grep -q ^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-pretend /tmp/e && grep -q ^DO_NOT_TRACK=1 /tmp/e && ! grep -q pretend-github /tmp/e'
+expect "Claude Code is there for it" sh -c 'runuser -u orca -- claude --version | grep -qF "$(sed -n "s/^ARG CLAUDE_CODE_VERSION=//p" /opt/bellhop/docker/job/Dockerfile)"'
+expect "no pairing link in the logs" sh -c '! journalctl | grep -q "orca://pair"'
+expect "a pairing link on request" sh -c 'bash /opt/bellhop/deploy/setup.sh pair | grep -q "orca://pair"'
+# A second device connects, is found in the list and is cut off. Bellhop's own way in stays.
+in_box tee /tmp/lost.sh >/dev/null <<'LOST'
+setup="bash /opt/bellhop/deploy/setup.sh pair"
+lost="env HOME=/tmp/lost ORCA_USER_DATA_PATH=/tmp/lost orca-ide"
+mkdir -p /tmp/lost
+link=$($setup | grep -oE 'orca://pair[^[:space:]]+' | head -1)
+$lost environment add --name lost --pairing-code "$link" --json >/dev/null
+$lost worktree list --environment=lost --json | jq -e .ok >/dev/null || exit 1
+$setup list
+$setup remove "$($setup list | sed -n 's/  Bellhop itself$//p')" && exit 1
+$setup remove "$($setup list | sed -n 's/  computer, .*//p')" || exit 1
+! $lost worktree list --environment=lost --json | jq -e .ok
+LOST
+echo "--- a lost device"
+in_box bash /tmp/lost.sh && echo "ok    a lost device can be cut off" || { echo "WRONG a lost device can be cut off"; failed=1; }
+expect "and Bellhop still gets in" sh -c "$as_bellhop orca-ide worktree list --environment=home --json | jq -e .ok"
+printf '%s\n' pretend-push | in_box bash /opt/bellhop/deploy/setup.sh push >/dev/null
+expect "Orca can be given a token to push with" sh -c '[ "$(cat /home/orca/.git-credentials)" = "https://octocat:pretend-push@github.com" ] && [ "$(stat -c "%a %U" /home/orca/.git-credentials)" = "600 orca" ]'
+
 app='curl -fsS -H "Host: bellhop.pretend.ts.net" -H "Tailscale-User-Login: me@example.com" http://127.0.0.1:8787/api/board'
 in_box systemctl restart docker
 expect "it comes back after Docker restarts" sh -c "for i in \$(seq 30); do $app && exit; sleep 1; done; exit 1"
@@ -109,4 +150,5 @@ expect "with its firewall rules" sh -c 'iptables -C DOCKER-USER -i bellhop0 -j B
 docker restart "$BOX" >/dev/null
 expect "it comes back after a reboot" sh -c "for i in \$(seq 60); do $app && exit; sleep 1; done; exit 1"
 expect "with its firewall rules" sh -c 'iptables -C DOCKER-USER -i bellhop0 -j BELLHOP-JOBS && iptables -C INPUT -i bellhop0 -j DROP'
+expect "and Orca" sh -c "for i in \$(seq 60); do $as_bellhop orca-ide worktree list --environment=home --json | jq -e .ok && exit; sleep 1; done; exit 1"
 exit $failed

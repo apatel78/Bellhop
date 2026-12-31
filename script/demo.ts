@@ -15,6 +15,7 @@ import { createRedactor } from "../dist/log.js";
 import { GitRepos } from "../dist/runner/repos.js";
 import { Runner } from "../dist/runner/runner.js";
 import { FakeGitHub, STRANGER } from "../test/fake-github.ts";
+import { FakeOrca } from "../test/fake-orca.ts";
 
 const PORT = Number(process.env.PORT ?? 4747);
 const HABITS = "sam/habit-tracker";
@@ -49,6 +50,8 @@ writeFileSync(join(origin, "README.md"), "# Habit tracker\n");
 for (const args of [["init", "-q", "-b", "main"], ["add", "."], ["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "commit", "-qm", "First"]]) {
   execFileSync("git", ["-C", origin, ...args]);
 }
+
+for (const branch of ["bellhop/issue-5-nav", "bellhop/issue-3-images"]) execFileSync("git", ["-C", origin, "branch", branch]);
 
 const log = (line: string) => console.log(`  ${line}`);
 const redact = createRedactor([]);
@@ -109,6 +112,20 @@ const containers = {
       say({ type: "result", subtype: "success", is_error: false, num_turns: 5, structured_output, usage });
       return { exitCode: 0, stderr: "" };
     }
+    if (stdin.includes("You are planning, not building")) {
+      const criteria = (...items: string[]) => `## Acceptance criteria\n\n${items.map((item) => `- ${item}`).join("\n")}`;
+      const structured_output = {
+        outcome: "done", question: "",
+        summary: "Count streaks from the entries we already have, show them on the home screen, then add one reminder a day.",
+        issues: [
+          { key: 1, title: "Work out streaks from past entries", size: "small", depends_on: [], body: `Count the days in a row a habit was done. A day ends at midnight, phone time.\n\n${criteria("A missed day resets the count", "Today still counts until it is over")}` },
+          { key: 2, title: "Show the streak on the home screen", size: "small", depends_on: [1], body: `Put the number next to each habit.\n\n${criteria("Shows nothing below 2 days", "Fits at 390 px")}` },
+          { key: 3, title: "Remind me before I lose a streak", size: "medium", depends_on: [1], body: `One notification at 8 pm, only for streaks at risk.\n\n${criteria("At most one a day", "Can be turned off")}` },
+        ],
+      };
+      say({ type: "result", subtype: "success", is_error: false, num_turns: 6, structured_output, usage });
+      return { exitCode: 0, stderr: "" };
+    }
     if (stdin.includes("# Rules\n\nThis folder is a copy of my repo.\nDo only")) {
       const file = stdin.includes("# The pull request so far") ? "fixed.md" : stdin.includes("About page") ? "about.md" : "change.md";
       const asks = stdin.includes("dark mode") && !stdin.includes("\nMe:\n");
@@ -141,7 +158,7 @@ const containers = {
     return { exitCode: 0, stderr: "" };
   },
 };
-const repos = new GitRepos(dataDir, "none", [], { url: () => origin });
+const repos = new GitRepos(dataDir, "none", [], { url: () => origin, shared: join(dataDir, "shared") });
 const runner = new Runner({ config, containers, repos, github, dataDir, claudeToken: "none", redact, log });
 
 // Notifications are printed instead of sent. The key is a real one, so a browser accepts it.
@@ -150,7 +167,20 @@ const push = {
   publicKey: pair.generateKeys("base64url"),
   send: async (_: unknown, text: string) => log(`notification: ${text}`),
 };
-const app = new App({ config, github, dataDir, redact, log, push, runJob: (job, signal, context) => runner.run(job, signal, context) });
+
+// Claude in the planning chat asks two things and then sums up.
+const LINES = [
+  "I read how entries are saved. One thing first: **when does a day end?**\n\nI would pick midnight on the phone, since that is what people expect. The other choice is 4 am, which is kinder to late nights.",
+  "Good. **How many reminders a day?**\n\nI would send one at 8 pm, and only when a streak is about to be lost. More than that gets annoying.",
+  "Then nothing important is open.\n\n**The plan**\n\n1. Work out streaks from the entries that are already there\n2. Show the number on the home screen\n3. Send one reminder at 8 pm for streaks at risk\n\nLeft out: sharing streaks, and repairing a missed day.",
+];
+const orca = new FakeOrca();
+const answering = setInterval(() => {
+  for (const [session, chat] of orca.chats) {
+    if (chat.working) orca.say(session, LINES[Math.min(chat.said.filter((one) => one.from === "me").length, LINES.length) - 1]!);
+  }
+}, 3500);
+const app = new App({ config, orca: { orca, repos }, github, dataDir, redact, log, push, runJob: (job, signal, context) => runner.run(job, signal, context) });
 // One pull request gets merged after Bellhop has seen it.
 await app.pollOnce();
 github.addPr(SITE, 4, "bellhop/issue-3-images", { state: "closed", merged_at: new Date().toISOString() });
@@ -179,6 +209,7 @@ const stop = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
 console.log(`\nBellhop is open at http://localhost:${PORT} with made-up tickets. Ctrl-C stops it.\n`);
 await app.run(stop.signal);
+clearInterval(answering);
 for (const s of [tailscale, server]) {
   s.close();
   s.closeAllConnections();

@@ -13,6 +13,9 @@ export interface Issue {
   user: User | null;
   labels: { name: string }[];
   pull_request?: unknown;
+  /** Only in a full read of one issue */
+  state?: string;
+  state_reason?: string | null;
 }
 
 export interface PullRequest {
@@ -48,7 +51,10 @@ export interface GitHub {
   listOpenIssues(repo: string): Promise<Issue[]>;
   listOpenPullRequests(repo: string): Promise<PullRequest[]>;
   getPullRequest(repo: string, number: number): Promise<PullRequest>;
+  /** One issue, open or closed. */
+  getIssue(repo: string, number: number): Promise<Issue>;
   createIssue(repo: string, issue: NewIssue): Promise<Issue>;
+  updateIssue(repo: string, number: number, change: { title: string; body: string }): Promise<Issue>;
   /** Does nothing if the label exists. */
   createLabel(repo: string, name: string, color: string): Promise<void>;
   addLabels(repo: string, issue: number, names: string[]): Promise<void>;
@@ -120,6 +126,14 @@ export class GitHubClient implements GitHub {
 
   async getPullRequest(repo: string, number: number) {
     return (await this.#get(`/repos/${repo}/pulls/${number}`)).data as PullRequest;
+  }
+
+  async getIssue(repo: string, number: number) {
+    return (await this.#get(`/repos/${repo}/issues/${number}`)).data as Issue;
+  }
+
+  async updateIssue(repo: string, number: number, change: { title: string; body: string }) {
+    return (await this.#write(`PATCH /repos/${repo}/issues/${number}`, change)) as Issue;
   }
 
   async createIssue(repo: string, issue: NewIssue) {

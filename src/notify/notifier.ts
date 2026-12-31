@@ -62,6 +62,11 @@ export class Notifier {
     this.#tell({ title: job.issue === null ? (repo ? `Question about ${repo}` : "Question") : `${repo} #${job.issue}`, body, url });
   }
 
+  /** Claude has said something in a planning chat and waits for a reply. */
+  planWaits({ repo, issue }: { repo: string; issue: number }): void {
+    this.#tell({ title: `${repo.split("/")[1]} #${issue}`, body: "Claude has a question about the plan.", url: `/ticket/${repo}/${issue}` });
+  }
+
   /**
    * Tells when the queue pauses by itself, and when it goes on. The owner's own pause is no news.
    * Remembers what it told, so a restart does not repeat it.
@@ -121,6 +126,7 @@ function jobNews(job: Job): string | undefined {
     if (job.code === "CHECK_FAILED") return job.kind === "fix" ? "The fix is in, but the checks fail." : "The pull request is open, but the checks fail.";
     return job.kind === "fix" ? "The fix is in the pull request." : "The pull request is ready for you.";
   }
+  if (job.state === "planned") return "The tickets are ready for you to look at.";
   if (job.code === "CLAUDE_BLOCKED") return "Claude has a question for you.";
   if (job.state === "blocked") return `The ${NAMES[job.kind]} stopped and needs you.`;
   return job.state === "failed" ? `The ${NAMES[job.kind]} failed.` : undefined;

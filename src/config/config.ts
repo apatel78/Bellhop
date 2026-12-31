@@ -35,11 +35,18 @@ const configSchema = z
         small: model.default("sonnet"),
         medium: model.default("sonnet"),
         large: model.default("opus"),
+        plan: model.default("opus"),
         review: model.default("opus"),
         ask: model.default("sonnet"),
       })
       .prefault({}),
     paused: z.boolean().default(false),
+    orca: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        environment: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).default("home"),
+      })
+      .prefault({}),
     ui: z.strictObject({
       host: z
         .string()

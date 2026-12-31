@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import type { Can, Card, JobView, PullView, Stage } from "../api/types.js";
+import type { Can, Card, ChildView, JobView, PlanView, PullView, Stage } from "../api/types.js";
 import type { Config } from "../config/config.js";
 import type { Issue, PullRequest, User } from "../github/client.js";
 import type { Db } from "../queue/db.js";
-import type { FollowUp, Job, Queue, Review, Size } from "../queue/queue.js";
-import { applyLabels, READY, SIZES, sizeLabel, type LabelChange } from "./outbox.js";
+import { isTaken, waitsForOwner, type OrcaStore, type Plan, type Takeover } from "../orca/store.js";
+import type { Dependency, FollowUp, Job, JobPlan, Queue, Review, Size } from "../queue/queue.js";
+import { applyLabels, PROPOSED, READY, SIZES, sizeLabel, type LabelChange } from "./outbox.js";
+import { readLinks } from "./plan.js";
 
 const MERGED_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -22,7 +24,13 @@ export interface Ticket {
   textHash: string;
   open: boolean;
   ready: boolean;
+  /** Filed from a plan and not looked at since */
+  proposed: boolean;
   size: Size | null;
+  /** The bigger ticket this is a part of */
+  parent: number | null;
+  /** Tickets in the same repo that have to be done first */
+  dependsOn: number[];
 }
 
 interface TicketRow {
@@ -35,6 +43,9 @@ interface TicketRow {
   mine: 0 | 1;
   labels: string;
   open: 0 | 1;
+  parent: number | null;
+  depends_on: string;
+  closed_as: "done" | "dropped" | null;
 }
 
 interface PullRow {
@@ -52,6 +63,9 @@ export interface TicketsOptions {
   db: Db;
   config: Config;
   queue: Queue;
+  store: OrcaStore;
+  /** Whether planning and taking over can be offered */
+  hasOrca: boolean;
   now: () => number;
   onChange: () => void;
 }
@@ -139,6 +153,50 @@ export class Tickets {
     })();
   }
 
+  /**
+   * Closed tickets that matter to others, whose ending is not known yet: parts of a bigger ticket, and ones an open
+   * ticket waits for. They may be older than Bellhop itself.
+   */
+  unsettled(repo: string): number[] {
+    return this.#db
+      .prepare<{ repo: string }, { issue: number }>(
+        `SELECT issue FROM tickets WHERE repo = @repo AND open = 0 AND closed_as IS NULL AND parent IS NOT NULL
+         UNION
+         SELECT d.value AS issue FROM tickets t, json_each(t.depends_on) d
+           LEFT JOIN tickets other ON other.repo = t.repo AND other.issue = d.value
+         WHERE t.repo = @repo AND t.open = 1 AND (other.issue IS NULL OR (other.open = 0 AND other.closed_as IS NULL))`,
+      )
+      .all({ repo })
+      .map((row) => row.issue);
+  }
+
+  /** Records how a ticket ended. "issue" is what GitHub says about it, or undefined if it is gone. */
+  settle(repo: string, number: number, issue: Issue | undefined): void {
+    if (issue?.state === "open") {
+      this.#save(repo, issue);
+    } else {
+      const ending = !issue || issue.state_reason === "not_planned" || issue.state_reason === "duplicate" ? "dropped" : "done";
+      if (issue) this.#save(repo, issue);
+      else this.#db.prepare("INSERT OR IGNORE INTO tickets (repo, issue, title, body, url, author, mine, labels, open) VALUES (?, ?, '', '', '', '', 0, '[]', 0)").run(repo, number);
+      this.#db.prepare("UPDATE tickets SET open = 0, closed_as = ? WHERE repo = ? AND issue = ?").run(ending, repo, number);
+    }
+    this.#o.onChange();
+  }
+
+  /** Where a ticket stands that others wait for. Until GitHub has said how it ended, they wait. */
+  dependency(repo: string, issue: number): Dependency {
+    const row = this.#db.prepare<[string, number], TicketRow>("SELECT * FROM tickets WHERE repo = ? AND issue = ?").get(repo, issue);
+    return !row || row.open ? "open" : (row.closed_as ?? "open");
+  }
+
+  /** The parts of a bigger ticket, in the order they were filed. */
+  children(repo: string, parent: number): Ticket[] {
+    return this.#db
+      .prepare<[string, number], TicketRow>("SELECT * FROM tickets WHERE repo = ? AND parent = ? ORDER BY issue")
+      .all(repo, parent)
+      .map((row) => this.#read(row));
+  }
+
   approve(repo: string, issue: number, hash: string): void {
     this.#db.prepare("INSERT OR REPLACE INTO approved_text (repo, issue, hash) VALUES (?, ?, ?)").run(repo, issue, hash);
   }
@@ -180,8 +238,12 @@ export class Tickets {
     const { repo, issue } = ticket;
     const job = this.#o.queue.forTicket(repo, issue).at(-1);
     const pr = this.pull(repo, issue);
-    const stage = this.#stage(ticket, job, pr);
-    const needsYou = stage !== "merged" && (stage === "pr" || needsOwner(job));
+    const latest = this.#o.store.openPlan(repo, issue);
+    const plan = latest?.state === "closing" ? undefined : latest; // only its worktree is still being removed
+    const takeover = this.#o.store.takeover(repo, issue);
+    const stage = this.#stage(ticket, job, pr, plan);
+    const children = this.#childViews(ticket);
+    const needsYou = stage !== "merged" && ((stage === "pr" && !isTaken(takeover)) || needsOwner(job) || waitsForOwner(plan));
     return {
       repo,
       issue,
@@ -193,21 +255,70 @@ export class Tickets {
       needsYou,
       job: job ? jobView(job) : null,
       pr: pr ? pullView(pr) : null,
-      can: this.#can(ticket, stage, job, pr),
+      parent: ticket.parent,
+      waitsFor: ticket.open ? ticket.dependsOn.filter((other) => this.dependency(repo, other) === "open") : [],
+      children,
+      proposed: ticket.proposed,
+      plan: plan ? { state: plan.state as "starting" | "open", working: plan.working } : null,
+      takeover: takeover ? { state: takeover.state, error: takeover.error } : null,
+      can: this.#can(ticket, stage, job, pr, plan, takeover, children).filter((what) => what !== "plan" || !latest),
     };
   }
 
-  #stage(ticket: Ticket, job: Job | undefined, pr: PullRow | undefined): Stage {
+  #childViews({ repo, issue }: Ticket): ChildView[] {
+    return this.children(repo, issue).map((child) => {
+      const job = this.#o.queue.forTicket(repo, child.issue).at(-1);
+      const pr = this.pull(repo, child.issue);
+      const ending = child.open ? null : this.dependency(repo, child.issue);
+      return {
+        issue: child.issue,
+        title: child.title,
+        stage: this.#stage(child, job, pr, undefined),
+        done: ending === "done",
+        dropped: ending === "dropped",
+        active: job !== undefined && isActive(job),
+        waitsFor: child.open ? child.dependsOn.filter((other) => this.dependency(repo, other) === "open") : [],
+      };
+    });
+  }
+
+  #stage(ticket: Ticket, job: Job | undefined, pr: PullRow | undefined, plan: Plan | undefined): Stage {
     if (job && isActive(job)) return job.kind === "plan" ? "planning" : this.#o.queue.isReviewing(job) ? "reviewing" : "building";
     if (pr?.state === "open") return "pr";
     if (pr?.merged_at && Date.parse(pr.merged_at) > this.#o.now() - MERGED_SHOWN_MS) return "merged";
-    return ticket.ready ? "ready" : "planning";
+    return ticket.ready && !plan ? "ready" : "planning";
   }
 
-  #can(ticket: Ticket, stage: Stage, job: Job | undefined, pr: PullRow | undefined): Can[] {
+  #can(
+    ticket: Ticket,
+    stage: Stage,
+    job: Job | undefined,
+    pr: PullRow | undefined,
+    plan: Plan | undefined,
+    takeover: Takeover | undefined,
+    children: ChildView[],
+  ): Can[] {
     const can: Can[] = ticket.approved ? [] : ["approve"];
+    if (children.some((child) => child.active)) can.push("stopall");
     if (job && isActive(job)) return [...can, "stop"];
+    if (takeover?.state === "open") can.push("handback");
     if (stage === "merged" || !ticket.open) return can;
+    if (plan) {
+      if (job?.kind === "plan") can.push(...jobCan(job));
+      can.push("endplan");
+      if (waitsForOwner(plan)) can.push("say");
+      if (waitsForOwner(plan) && plan.said.some((one) => one.from === "bellhop")) can.push("maketickets");
+      return can;
+    }
+    if (stage === "pr" && isTaken(takeover)) return can;
+    if (stage === "pr" && this.#o.hasOrca) can.push("takeover");
+    const left = children.filter((child) => !child.done && !child.dropped);
+    if (stage !== "pr" && left.length > 0) {
+      // Its parts get built, not the ticket itself.
+      if (left.some((child) => !child.active && (child.stage === "planning" || child.stage === "ready"))) can.push("buildall");
+      return can;
+    }
+    if (stage !== "pr" && this.#o.hasOrca && ticket.approved) can.push("plan");
     if (stage === "planning") can.push("ready");
     if (stage === "ready") can.push("ready", "unready");
     can.push(stage === "pr" ? "fix" : "build");
@@ -218,6 +329,9 @@ export class Tickets {
 
   /** Adds an issue, or updates it. Returns whether anything changed. */
   #save(repo: string, issue: Issue): boolean {
+    const mine = this.#isOwner(issue.user);
+    // Only the owner's own text may say what waits for what.
+    const { parent, dependsOn } = mine ? readLinks(issue.body ?? "") : { parent: null, dependsOn: [] };
     const row = [
       repo,
       issue.number,
@@ -225,17 +339,20 @@ export class Tickets {
       issue.body ?? "",
       issue.html_url,
       issue.user?.login ?? "ghost",
-      Number(this.#isOwner(issue.user)),
+      Number(mine),
       JSON.stringify(issue.labels.map((label) => label.name)),
+      parent,
+      JSON.stringify(dependsOn.filter((other) => other !== issue.number)),
     ];
     return (
       this.#db
         .prepare(
-          `INSERT INTO tickets (repo, issue, title, body, url, author, mine, labels, open) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+          `INSERT INTO tickets (repo, issue, title, body, url, author, mine, labels, parent, depends_on, open) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
            ON CONFLICT DO UPDATE SET title = excluded.title, body = excluded.body, url = excluded.url,
-             author = excluded.author, mine = excluded.mine, labels = excluded.labels, open = 1
-           WHERE (title, body, author, mine, labels, open)
-             IS NOT (excluded.title, excluded.body, excluded.author, excluded.mine, excluded.labels, 1)`,
+             author = excluded.author, mine = excluded.mine, labels = excluded.labels,
+             parent = excluded.parent, depends_on = excluded.depends_on, open = 1, closed_as = NULL
+           WHERE (title, body, author, mine, labels, parent, depends_on, open)
+             IS NOT (excluded.title, excluded.body, excluded.author, excluded.mine, excluded.labels, excluded.parent, excluded.depends_on, 1)`,
         )
         .run(row).changes > 0
     );
@@ -267,7 +384,10 @@ export class Tickets {
       textHash,
       open: row.open === 1,
       ready: has.has(READY),
+      proposed: has.has(PROPOSED),
       size: SIZES.find((size) => has.has(sizeLabel(size))) ?? null,
+      parent: row.parent,
+      dependsOn: JSON.parse(row.depends_on) as number[],
     };
   }
 
@@ -282,9 +402,11 @@ export class Tickets {
 
 export const isActive = (job: Job): boolean => job.state === "queued" || job.state === "running";
 
-/** Blocked or failed, and not about to start again by itself. */
+/** Blocked or failed and not about to start again by itself, or a plan whose tickets nobody has looked at. */
 export const needsOwner = (job: Job | undefined): boolean =>
-  job !== undefined && (job.state === "blocked" || job.state === "failed") && !job.requeue_at;
+  job !== undefined &&
+  (((job.state === "blocked" || job.state === "failed") && !job.requeue_at) ||
+    (job.plan !== null && (JSON.parse(job.plan) as JobPlan).state === "draft"));
 
 /** What can be done about a job that has ended. */
 export function jobCan(job: Job): Can[] {
@@ -313,8 +435,14 @@ export function jobView(job: Job): JobView {
     requeueAt: job.requeue_at,
     followUps: (JSON.parse(job.follow_ups) as FollowUp[]).map(({ title, body, filed }) => ({ title, body, filed: filed ?? false })),
     review: job.review ? (JSON.parse(job.review) as Review) : null,
+    plan: job.plan ? planView(JSON.parse(job.plan) as JobPlan) : null,
   };
 }
+
+const planView = ({ state, issues }: JobPlan): PlanView => ({
+  state,
+  issues: issues.map(({ key, title, body, size, depends_on, issue }) => ({ key, title, body, size, dependsOn: depends_on, issue: issue ?? null })),
+});
 
 const pullView = (pr: PullRow): PullView => ({ number: pr.number, url: pr.url, draft: pr.draft === 1, state: pr.state });
 

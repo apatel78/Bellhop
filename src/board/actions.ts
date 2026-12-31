@@ -5,8 +5,10 @@ import type { Config } from "../config/config.js";
 import type { Notifier } from "../notify/notifier.js";
 import { isPushService } from "../notify/push.js";
 import type { Db } from "../queue/db.js";
-import type { NewJob, Queue, Size } from "../queue/queue.js";
-import { READY, SIZES, sizeLabel, type Outbox } from "./outbox.js";
+import { isTaken, type OrcaStore } from "../orca/store.js";
+import type { JobPlan, NewJob, Queue, Size } from "../queue/queue.js";
+import { READY, SIZES, sizeLabel, type NewTicket, type Outbox } from "./outbox.js";
+import { childMarker, cleanBody, cleanTitle, keep, MAX_PLANNED } from "./plan.js";
 import { isActive, jobCan, type Ticket, type Tickets } from "./tickets.js";
 
 /** An action that does not fit right now. The message is shown to the owner. */
@@ -19,6 +21,7 @@ export const MODELS = ["haiku", "sonnet", "opus"];
 const text = z.string().trim().min(1).max(MAX_TEXT);
 const optionalText = z.string().trim().max(MAX_TEXT).optional();
 const issue = z.int().positive();
+const size = z.enum(["small", "medium", "large"]);
 const job = z.int().positive();
 const repo = z.string().max(200);
 const model = z.string().max(100).optional();
@@ -26,9 +29,9 @@ const endpoint = z.string().max(2000).refine(isPushService);
 const base64url = z.string().max(200).regex(/^[A-Za-z0-9_-]+$/);
 
 const actionSchema: z.ZodType<Action> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ticket"), repo, text, then: z.literal("build").optional() }),
+  z.strictObject({ kind: z.literal("ticket"), repo, text, then: z.enum(["build", "plan"]).optional() }),
   z.strictObject({ kind: z.literal("ask"), repo: repo.nullable(), text, ask: job.optional() }),
-  z.strictObject({ kind: z.literal("ready"), repo, issue, size: z.enum(["small", "medium", "large"]) }),
+  z.strictObject({ kind: z.literal("ready"), repo, issue, size }),
   z.strictObject({ kind: z.literal("unready"), repo, issue }),
   z.strictObject({ kind: z.literal("approve"), repo, issue, textHash: z.string().length(64) }),
   z.strictObject({ kind: z.literal("build"), repo, issue, text: optionalText, model }),
@@ -36,6 +39,20 @@ const actionSchema: z.ZodType<Action> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("answer"), job, text }),
   z.strictObject({ kind: z.literal("retry"), job, text: optionalText, model }),
   z.strictObject({ kind: z.literal("stop"), job }),
+  z.strictObject({ kind: z.literal("plan"), repo, issue, text: optionalText, model }),
+  z.strictObject({ kind: z.literal("say"), repo, issue, text }),
+  z.strictObject({ kind: z.literal("maketickets"), repo, issue }),
+  z.strictObject({ kind: z.literal("endplan"), repo, issue }),
+  z.strictObject({
+    kind: z.literal("file"),
+    job,
+    issues: z.array(z.strictObject({ key: z.int(), title: z.string().trim().min(1).max(MAX_TITLE), body: text, size })).min(1).max(MAX_PLANNED),
+  }),
+  z.strictObject({ kind: z.literal("refile"), job }),
+  z.strictObject({ kind: z.literal("buildall"), repo, issue }),
+  z.strictObject({ kind: z.literal("stopall"), repo, issue }),
+  z.strictObject({ kind: z.literal("takeover"), repo, issue }),
+  z.strictObject({ kind: z.literal("handback"), repo, issue }),
   z.strictObject({ kind: z.literal("followup"), job, index: z.int().min(0).max(9) }),
   z.strictObject({ kind: z.literal("pause") }),
   z.strictObject({ kind: z.literal("resume") }),
@@ -54,6 +71,9 @@ export interface ActionsOptions {
   queue: Queue;
   tickets: Tickets;
   outbox: Outbox;
+  store: OrcaStore;
+  /** Whether Orca answers right now */
+  orca: () => "on" | "down" | "off";
   notifier: Notifier;
   now: () => number;
   onChange: () => void;
@@ -86,17 +106,19 @@ export class Actions {
     return result;
   }
 
-  /** For a ticket that asked to be built as soon as it was filed. If that no longer fits, it just stays on the board. */
-  buildFiled(repo: string, issue: number): void {
+  /** For a ticket that asked for more as soon as it was filed. If that no longer fits, it just stays on the board. */
+  startFiled(repo: string, issue: number, what: "build" | "plan"): void {
     try {
-      this.#build(this.#ticket(repo, issue), {});
+      const ticket = this.#ticket(repo, issue);
+      if (what === "build") this.#build(ticket, {});
+      else this.#plan(ticket, {});
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
     }
   }
 
   #do(action: Action): ActionResult {
-    const { queue, tickets, outbox, notifier } = this.#o;
+    const { queue, tickets, outbox, notifier, store, config } = this.#o;
     switch (action.kind) {
       case "ticket":
         return this.#newTicket(action);
@@ -135,6 +157,59 @@ export class Actions {
         if (!queue.stop(action.job)) throw new Refusal("That job is not queued or running any more.");
         return {};
       }
+      case "plan":
+        this.#plan(this.#ticket(action.repo, action.issue), action);
+        return {};
+      case "say": {
+        const { plan } = this.#openPlan(action, "say", "Claude is still writing. Wait for it to finish first.");
+        store.say(plan, action.text);
+        return {};
+      }
+      case "maketickets": {
+        const { ticket } = this.#openPlan(action, "maketickets", "Claude is still writing. Wait for it to finish first.");
+        queue.add({ ...this.#base(ticket), kind: "plan", notes: "", model: config.models.plan });
+        return {};
+      }
+      case "endplan": {
+        const { ticket } = this.#openPlan(action, "endplan", "A plan is being made into tickets. Stop that first.");
+        store.endPlan(ticket.repo, ticket.issue);
+        const last = queue.forTicket(ticket.repo, ticket.issue).at(-1);
+        const draft = last && queue.plan(last.id);
+        if (draft?.state === "draft") queue.savePlan(last!.id, { ...draft, state: "dropped" });
+        return {};
+      }
+      case "file":
+        this.#file(action);
+        return {};
+      case "refile":
+        if (!outbox.refile(action.job)) throw new Refusal("There is nothing left to try again.");
+        return {};
+      case "buildall":
+        this.#buildAll(this.#ticket(action.repo, action.issue));
+        return {};
+      case "stopall": {
+        const ticket = this.#ticket(action.repo, action.issue);
+        const going = tickets.children(ticket.repo, ticket.issue).flatMap((child) => queue.forTicket(child.repo, child.issue).slice(-1));
+        // The last one first, so none starts in between.
+        const stopped = going.reverse().filter((last) => queue.stop(last.id));
+        if (stopped.length === 0) throw new Refusal("None of its tickets is queued or running any more.");
+        return {};
+      }
+      case "takeover": {
+        const ticket = this.#ticket(action.repo, action.issue);
+        this.#needOrca();
+        const pr = tickets.pull(ticket.repo, ticket.issue);
+        if (!tickets.card(ticket).can.includes("takeover") || !pr) throw new Refusal("There is no pull request to take over right now.");
+        store.takeOver({ repo: ticket.repo, issue: ticket.issue, branch: pr.branch, pr: pr.number });
+        return {};
+      }
+      case "handback": {
+        const ticket = this.#ticket(action.repo, action.issue);
+        if (!tickets.card(ticket).can.includes("handback")) throw new Refusal("This ticket is not in your hands right now.");
+        this.#needOrca();
+        store.updateTakeover(ticket, { state: "closing", error: null });
+        return {};
+      }
       case "followup": {
         const repo = queue.get(action.job)?.repo;
         if (!repo) throw new Refusal("There is no such job.");
@@ -153,7 +228,7 @@ export class Actions {
         return {};
       }
       case "dismiss":
-        if (!outbox.dismiss(action.filing)) throw new Refusal("That ticket is no longer waiting.");
+        this.#dismiss(action.filing);
         return {};
       case "notify":
         if (!notifier.publicKey) throw new Refusal("This server has no keys for notifications yet. Run its setup script again.");
@@ -204,6 +279,84 @@ export class Actions {
     return { ask: added.ask_id! };
   }
 
+  #needOrca(): void {
+    const { orca } = this.#o;
+    if (orca() === "off") throw new Refusal("This server has no Orca yet. Run its setup script again.");
+    if (orca() === "down") throw new Refusal("Orca is not answering right now, so this has to wait. Everything else still works.");
+  }
+
+  #plan(ticket: Ticket, options: { text?: string; model?: string }): void {
+    const { store, tickets, config } = this.#o;
+    this.#needOrca();
+    if (store.openPlan(ticket.repo, ticket.issue)) throw new Refusal("There is a planning chat for this ticket already.");
+    if (!ticket.approved) throw new Refusal("Someone else wrote this ticket. Allow its text first.");
+    if (!tickets.card(ticket).can.includes("plan")) throw new Refusal("This ticket cannot be planned right now.");
+    store.addPlan({ ...ticket, model: options.model ? this.#model(options.model, null) : config.models.plan, opening: options.text ?? "" });
+  }
+
+  #openPlan(action: { repo: string; issue: number }, can: "say" | "maketickets" | "endplan", otherwise: string) {
+    const ticket = this.#ticket(action.repo, action.issue);
+    const plan = this.#o.store.openPlan(ticket.repo, ticket.issue);
+    if (!plan || plan.state === "closing") throw new Refusal("That planning chat has ended.");
+    if (!this.#o.tickets.card(ticket).can.includes(can)) throw new Refusal(otherwise);
+    return { ticket, plan };
+  }
+
+  /** Sends the tickets of a plan to GitHub, as the owner left them. */
+  #file(action: Extract<Action, { kind: "file" }>): void {
+    const { queue, outbox, store } = this.#o;
+    const old = queue.get(action.job);
+    const plan = queue.plan(action.job);
+    if (!old || !plan || old.repo === null || old.issue === null) throw new Refusal("There is no such plan.");
+    const ticket = this.#ticket(old.repo, old.issue);
+    if (plan.state !== "draft") throw new Refusal("Those tickets are filed already.");
+    if (queue.siblings(old).at(-1)!.id !== old.id) throw new Refusal("There is a newer plan. Look again first.");
+    if (!ticket.open) throw new Refusal("That ticket is closed.");
+    const wanted = new Map(action.issues.map((one) => [one.key, one]));
+    if ([...wanted.keys()].some((key) => !plan.issues.some((one) => one.key === key))) throw new Refusal("The plan has just changed. Look again first.");
+
+    const issues = keep(plan.issues, new Set(wanted.keys())).map((one) => {
+      const { title, body, size } = wanted.get(one.key)!;
+      return { ...one, title: cleanTitle(title), body: cleanBody(body), size };
+    });
+    if (issues.some((one) => !one.body)) throw new Refusal("One of the tickets has no text.");
+    queue.savePlan(old.id, { state: "filing", issues });
+    store.endPlan(ticket.repo, ticket.issue);
+    // A plan of one is the ticket itself, better described. Someone else's words are left alone.
+    const itself = plan.issues.length === 1 && ticket.mine;
+    for (const one of issues) {
+      const { key, title, body, size } = one;
+      const next: NewTicket = { marker: childMarker(ticket.issue, one), title, body, planned: { job: old.id, key, size } };
+      if (itself) outbox.editTicket(ticket.repo, ticket.issue, next);
+      else outbox.addTicket(ticket.repo, next);
+    }
+  }
+
+  /** Forgets a ticket GitHub refused. If it came from a plan, the others go on without it. */
+  #dismiss(filing: number): void {
+    const { outbox, queue } = this.#o;
+    const ticket = outbox.dismiss(filing);
+    if (!ticket) throw new Refusal("That ticket is no longer waiting.");
+    if (!ticket.planned) return;
+    const { job, key } = ticket.planned;
+    const plan = queue.plan(job)!;
+    const issues = keep(plan.issues, new Set(plan.issues.map((one) => one.key).filter((other) => other !== key)));
+    queue.savePlan(job, settled({ ...plan, issues }));
+  }
+
+  /** Queues every part of a bigger ticket that still has to be built. The queue holds back those that wait for another. */
+  #buildAll(parent: Ticket): void {
+    const { queue, tickets } = this.#o;
+    let queued = 0;
+    for (const child of tickets.children(parent.repo, parent.issue)) {
+      const { stage, job } = tickets.card(child);
+      if (!child.open || job?.state === "queued" || job?.state === "running" || (stage !== "planning" && stage !== "ready")) continue;
+      queue.add({ ...this.#base(child), kind: "build", notes: "", model: this.#model(undefined, child.size), parent_issue: parent.issue, depends_on: JSON.stringify(child.dependsOn) });
+      queued++;
+    }
+    if (queued === 0) throw new Refusal("There is nothing left to build here.");
+  }
+
   #build(ticket: Ticket, options: { text?: string; model?: string }): void {
     const { queue, tickets } = this.#o;
     const { stage, job: last, pr } = tickets.card(ticket);
@@ -211,7 +364,23 @@ export class Actions {
     if (last && (last.state === "queued" || last.state === "running")) throw new Refusal(`This ticket already has a ${last.state} job.`);
     if (stage === "pr") throw new Refusal(`PR #${pr!.number} is already open for this ticket. Use Fix to change it.`);
     if (!ticket.approved && !options.text) throw new Refusal("Someone else wrote this ticket. Allow its text first, or say what to do.");
-    queue.add({ ...this.#base(ticket), kind: "build", notes: options.text ?? "", model: this.#model(options.model, ticket.size) });
+    if (this.#planning(ticket)) throw new Refusal("This ticket is being planned. End the planning chat first.");
+    queue.add({
+      ...this.#base(ticket),
+      kind: "build",
+      notes: options.text ?? "",
+      model: this.#model(options.model, ticket.size),
+      depends_on: JSON.stringify(ticket.dependsOn),
+    });
+  }
+
+  #planning(ticket: Ticket): boolean {
+    const plan = this.#o.store.openPlan(ticket.repo, ticket.issue);
+    return plan !== undefined && plan.state !== "closing";
+  }
+
+  #notTaken({ repo, issue }: Ticket): void {
+    if (isTaken(this.#o.store.takeover(repo, issue))) throw new Refusal("This branch is in your hands in Orca. Hand it back first.");
   }
 
   #fix(ticket: Ticket, notes: string): void {
@@ -220,6 +389,7 @@ export class Actions {
     if (last && isActive(last)) throw new Refusal(`This ticket already has a ${last.state} job.`);
     const pr = tickets.pull(ticket.repo, ticket.issue);
     if (pr?.state !== "open") throw new Refusal("That PR is no longer open, so there is nothing to fix.");
+    this.#notTaken(ticket);
     const max = config.max_fix_rounds_per_pr;
     const done = queue.fixRounds(pr.url);
     if (done >= max) {
@@ -266,7 +436,10 @@ export class Actions {
       const pr = tickets.pull(old.repo!, old.issue);
       if (old.kind === "build" && pr?.state === "open") throw new Refusal(`PR #${pr.number} is already open for this ticket.`);
       if (old.kind === "build" && !ticket.open) throw new Refusal("That ticket is closed.");
+      if (old.kind === "plan" && !this.#planning(ticket)) throw new Refusal("The planning chat has ended. Plan it again first.");
+      if (old.kind === "build" && this.#planning(ticket)) throw new Refusal("This ticket is being planned. End the planning chat first.");
       if (old.kind === "fix") {
+        this.#notTaken(ticket);
         if (pr?.state !== "open") throw new Refusal("That PR is no longer open, so there is nothing to fix.");
         Object.assign(next, { branch: pr.branch, pr_url: pr.url, fix_round: old.fix_round });
       }
@@ -298,5 +471,11 @@ export class Actions {
 }
 
 export function modelChoices(config: Config): string[] {
-  return [...new Set([...MODELS, ...SIZES.map((size) => config.models[size]), config.models.ask])];
+  return [...new Set([...MODELS, ...SIZES.map((size) => config.models[size]), config.models.plan, config.models.ask])];
 }
+
+/** A plan is filed once every ticket in it has its number. */
+export const settled = (plan: JobPlan): JobPlan => ({
+  ...plan,
+  state: plan.issues.length === 0 ? "dropped" : plan.issues.every((one) => one.issue !== undefined) ? "filed" : plan.state,
+});

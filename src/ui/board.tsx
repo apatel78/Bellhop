@@ -3,7 +3,7 @@ import type { AskCard, Board as BoardData, Card, Stage } from "../api/types.ts";
 import { useServer } from "./api.ts";
 import { keepDevice } from "./notify.ts";
 import { go, JobTag, Link, Loading, Out, Problem, Tag, Unreachable, useAct, useDraft } from "./parts.tsx";
-import { cardLine, clock, jobLine, pauseText, shortRepo, STAGES } from "./words.ts";
+import { cardLine, childState, clock, jobLine, pauseText, shortRepo, STAGES } from "./words.ts";
 
 const ALL = "";
 const ASKS_SHOWN = 5;
@@ -74,6 +74,7 @@ export function Board() {
             {problem}
           </p>
         ))}
+        {board.orca === "down" && <p className="banner">Orca is not answering, so planning and Take over have to wait. Everything else works.</p>}
         <QueueState board={board} />
 
         {needs.length > 0 && (
@@ -195,6 +196,34 @@ function TicketCard({ card, showStage }: { card: Card; showStage?: boolean }) {
       </h3>
       {card.from && !card.job && <p className="line">From {card.from}</p>}
       {line && <p className="line">{line}</p>}
+      {card.children.length > 0 && (
+        <ul className="children">
+          {card.children.map((child) => {
+            const { text, tone } = childState(child);
+            return (
+              <li key={child.issue}>
+                <Link to={`/ticket/${card.repo}/${child.issue}`}>
+                  <span>#{child.issue}</span> {child.title}
+                </Link>
+                <Tag tone={tone}>{text}</Tag>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {card.stage === "planning" && !card.needsYou && (card.can.includes("plan") || card.can.includes("buildall")) && (
+        <div className="chips">
+          {card.can.includes("buildall") ? (
+            <button className="chip on" disabled={busy} onClick={() => send({ kind: "buildall", repo: card.repo, issue: card.issue })}>
+              Build all
+            </button>
+          ) : (
+            <button className="chip on" disabled={busy} onClick={async () => (await send({ kind: "plan", repo: card.repo, issue: card.issue })) && go(path)}>
+              Plan
+            </button>
+          )}
+        </div>
+      )}
       {card.stage === "ready" && card.can.includes("build") && !card.needsYou && !card.can.includes("approve") && (
         <div className="chips">
           <button className="chip on" disabled={busy} onClick={() => send({ kind: "build", repo: card.repo, issue: card.issue })}>
@@ -266,6 +295,11 @@ function Filing({ filing }: { filing: BoardData["filing"][number] }) {
         <>
           <p className="line">{filing.error}</p>
           <div className="chips">
+            {filing.job !== null && (
+              <button className="chip on" disabled={busy} onClick={() => send({ kind: "refile", job: filing.job! })}>
+                Try again
+              </button>
+            )}
             <button className="chip" disabled={busy} onClick={() => send({ kind: "dismiss", filing: filing.id })}>
               Remove
             </button>
@@ -294,8 +328,8 @@ function Composer({ board, repo }: { board: BoardData; repo: string }) {
     setText("");
     go(`/ask/${result.ask}`);
   };
-  const file = async (build: boolean) => {
-    if (await send({ kind: "ticket", repo: target, text, ...(build ? { then: "build" } : {}) })) setText("");
+  const file = async (then?: "build" | "plan") => {
+    if (await send({ kind: "ticket", repo: target, text, ...(then ? { then } : {}) })) setText("");
   };
 
   return (
@@ -326,13 +360,19 @@ function Composer({ board, repo }: { board: BoardData; repo: string }) {
         </select>
         <span className="grow" />
         {hasRepo && (
-          <button className="chip" disabled={!ready} onClick={() => file(false)}>
-            New ticket
+          <button className="chip" disabled={!ready} onClick={() => file()}>
+            <span className="wide">New ticket</span>
+            <span className="narrow">Ticket</span>
+          </button>
+        )}
+        {hasRepo && board.orca !== "off" && (
+          <button className="chip" disabled={!ready} onClick={() => file("plan")}>
+            Plan<span className="wide">&nbsp;it</span>
           </button>
         )}
         {hasRepo && (
-          <button className="chip" disabled={!ready} onClick={() => file(true)}>
-            Build it
+          <button className="chip" disabled={!ready} onClick={() => file("build")}>
+            Build<span className="wide">&nbsp;it</span>
           </button>
         )}
         <button className="chip on" disabled={!ready} onClick={ask}>

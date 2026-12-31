@@ -28,7 +28,7 @@ export function history(db: Db, days: number, now: number): HistoryPage {
   const rows = [...groups.values()].map((group): HistoryRow => {
     const { kind, model, size } = group[0]!;
     const count = (test: (job: Row) => boolean) => group.filter(test).length;
-    const worked = group.filter((job) => job.state === "pr_open" || job.state === "answered");
+    const worked = group.filter((job) => job.state === "pr_open" || job.state === "answered" || job.state === "planned");
     return {
       kind, model, size: kind === "run" ? null : size,
       jobs: group.length,

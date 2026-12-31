@@ -21,6 +21,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+# Repos and logs for Orca. Not there without Orca.
+ReadWritePaths=-/srv/bellhop
 
 [Install]
 WantedBy=multi-user.target

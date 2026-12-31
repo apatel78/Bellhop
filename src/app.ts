@@ -1,8 +1,9 @@
 import { mkdirSync, statfsSync } from "node:fs";
 import { join } from "node:path";
-import { Actions } from "./board/actions.js";
+import { Actions, settled } from "./board/actions.js";
 import { Board } from "./board/board.js";
-import { Outbox } from "./board/outbox.js";
+import { Outbox, PROPOSED, READY, sizeLabel } from "./board/outbox.js";
+import { childBody } from "./board/plan.js";
 import { Sync } from "./board/sync.js";
 import { Tickets } from "./board/tickets.js";
 import type { Config } from "./config/config.js";
@@ -10,10 +11,14 @@ import type { GitHub } from "./github/client.js";
 import type { Log, Redact } from "./log.js";
 import { Notifier } from "./notify/notifier.js";
 import type { PushSender } from "./notify/push.js";
+import { Desk } from "./orca/desk.js";
+import type { Orca } from "./orca/orca.js";
+import { OrcaStore } from "./orca/store.js";
 import { backUpDaily } from "./queue/backup.js";
 import { lockFolder, openDatabase, type Db } from "./queue/db.js";
 import { Queue, type Job, type JobResult } from "./queue/queue.js";
 import { Worker } from "./queue/worker.js";
+import type { Repos } from "./runner/repos.js";
 import type { JobContext } from "./runner/runner.js";
 import { localDate } from "./time.js";
 
@@ -29,6 +34,8 @@ export interface AppOptions {
   runJob: (job: Job, signal: AbortSignal, context: JobContext) => Promise<JobResult>;
   redact: Redact;
   log: Log;
+  /** Without it, there is no planning, live view or taking over. */
+  orca?: { orca: Orca; repos: Pick<Repos, "share" | "settingsRisk"> } | undefined;
   /** Without it, no notifications are sent. */
   push?: PushSender | undefined;
   now?: () => number;
@@ -46,6 +53,7 @@ export class App {
   readonly #outbox: Outbox;
   readonly #sync: Sync;
   readonly #notifier: Notifier;
+  readonly desk: Desk;
   readonly queue: Queue;
   readonly worker: Worker;
   readonly actions: Actions;
@@ -69,12 +77,17 @@ export class App {
 
     const changed = () => this.board.changed();
     this.#notifier = new Notifier({ db, push: options.push, log, now });
+    const store = new OrcaStore(db, now, () => {
+      changed();
+      this.desk?.wake();
+    });
     this.queue = new Queue({
       db,
       config,
       now,
       redact,
       freeBytes: options.freeBytes ?? (() => freeBytes(dataDir)),
+      dependency: (repo, issue) => tickets.dependency(repo, issue),
       onChange: () => {
         this.worker.wake();
         changed();
@@ -86,10 +99,14 @@ export class App {
     this.worker = new Worker({
       queue: this.queue,
       log,
-      runJob: (job, signal) =>
-        runJob(job, signal, {
+      runJob: (job, signal) => {
+        this.desk.follow(job);
+        const ticket = job.repo !== null && job.issue !== null ? tickets.get(job.repo, job.issue) : undefined;
+        return runJob(job, signal, {
           messages: this.queue.messages(this.queue.siblings(job)),
-          ticket: job.repo !== null && job.issue !== null ? tickets.get(job.repo, job.issue) : undefined,
+          ticket,
+          talk: job.kind === "plan" ? store.plans(job.repo!, job.issue!).flatMap((plan) => [...(plan.opening ? [{ from: "me", text: plan.opening }] : []), ...plan.said]) : undefined,
+          plan: ticket?.parent ? this.queue.agreedPlan(ticket.repo, ticket.parent) : undefined,
           lastFailure: job.kind === "fix" ? this.queue.lastFailure(job) : undefined,
           onStep: (name, state) => this.queue.step(job.id, name, state),
           onCheck: (check) => this.queue.saveCheck(job.id, check),
@@ -97,10 +114,11 @@ export class App {
             this.queue.setService("claude_limit", JSON.stringify({ ...limit, at: new Date(now()).toISOString() }));
             changed();
           },
-        }),
+        });
+      },
     });
 
-    const tickets = new Tickets({ db, config, queue: this.queue, now, onChange: changed });
+    const tickets = new Tickets({ db, config, queue: this.queue, store, hasOrca: options.orca !== undefined, now, onChange: changed });
     this.#outbox = new Outbox({
       db,
       github,
@@ -111,7 +129,18 @@ export class App {
       onLabelled: (repo, issue, labels) => tickets.setLabels(repo, issue, labels),
       onFiled: (repo, issue, ticket) => {
         tickets.add(repo, issue);
-        if (ticket.then === "build") this.actions.buildFiled(repo, issue.number);
+        if (ticket.then) this.actions.startFiled(repo, issue.number, ticket.then);
+        if (!ticket.planned) return;
+        const { job, key, size } = ticket.planned;
+        const plan = this.queue.plan(job)!;
+        this.queue.savePlan(job, settled({ ...plan, issues: plan.issues.map((one) => (one.key === key ? { ...one, issue: issue.number } : one)) }));
+        const isItself = this.queue.get(job)!.issue === issue.number;
+        this.#outbox.setLabels(repo, issue.number, { want: [isItself ? READY : PROPOSED, sizeLabel(size)] });
+      },
+      plannedBody: ({ job, key }) => {
+        const plan = this.queue.plan(job)!;
+        const one = plan.issues.find((other) => other.key === key);
+        return one && childBody(plan, this.queue.get(job)!.issue!, one);
       },
     });
     this.#sync = new Sync({ config, github, tickets, log, now, onAuthError: () => this.queue.githubRefusedToken() });
@@ -121,6 +150,8 @@ export class App {
       queue: this.queue,
       tickets,
       outbox: this.#outbox,
+      store,
+      orca: () => this.desk.status(),
       notifier: this.#notifier,
       now,
       onChange: () => {
@@ -134,11 +165,28 @@ export class App {
       queue: this.queue,
       tickets,
       outbox: this.#outbox,
+      store,
+      orca: () => this.desk.status(),
       problems: () => [...this.#sync.problems.values()],
       tokenExpiresAt: () => github.tokenExpiresAt(),
       pushKey: this.#notifier.publicKey,
       logFolder: join(dataDir, "logs"),
       now,
+    });
+    this.desk = new Desk({
+      orca: options.orca?.orca,
+      repos: options.orca?.repos,
+      store,
+      tickets,
+      queue: this.queue,
+      config,
+      redact,
+      log,
+      now,
+      onChange: changed,
+      onAnswer: (plan) => {
+        if (!this.board.isWatched()) this.#notifier.planWaits(plan);
+      },
     });
     this.queue.recover();
   }
@@ -147,7 +195,7 @@ export class App {
   async run(signal: AbortSignal): Promise<void> {
     const stop = new AbortController();
     const either = AbortSignal.any([signal, stop.signal]);
-    const parts = [this.#sync.run(either, () => this.#afterPoll()), this.worker.run(either)];
+    const parts = [this.#sync.run(either, () => this.#afterPoll()), this.worker.run(either), this.desk.run(either)];
     try {
       await Promise.all(parts);
     } finally {

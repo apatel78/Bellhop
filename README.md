@@ -17,8 +17,8 @@ or a pull request, on free hosting and the Claude subscription you already have.
 </div>
 
 > [!NOTE]
-> Bellhop is still being built. This page describes what it will do, and the [roadmap](#roadmap) shows how far
-> along it is. The [install guide](docs/install.md) is new and has not been tried on many servers.
+> Everything below is built and tested against a pretend GitHub and Claude, but Bellhop has not run on a real server yet.
+> Expect rough edges in the [install guide](docs/install.md).
 
 ## How it works
 
@@ -40,9 +40,7 @@ server never has to accept connections from the internet. You review and merge e
 | 🔔 **Notifications** | Your phone tells you when Claude has a question, a pull request is ready or something failed. |
 | 📈 **History** | What each job took and how it ended, by Claude model and ticket size. |
 | 🧮 **A queue that waits** | A daily limit, a time limit for each job, and a pause when your Claude plan runs out until it resets. |
-| 🐋 **Works with Orca** | Watch jobs, join planning chats or take over a branch from [Orca](https://github.com/stablyai/orca) on your computer. |
-
-The [roadmap](#roadmap) shows which of these work today.
+| 🐋 **Works with Orca** | Watch jobs, join planning chats or take over a branch from [Orca](https://github.com/stablyai/orca). |
 
 ## The board
 
@@ -81,9 +79,11 @@ Claude account.
 - **Quiet notifications.** They pass through Apple, Google, Mozilla or Microsoft, encrypted. They name the repo, the ticket number and what
   happened, never code or questions.
 - **Contained.** Each job runs in its own container, which never gets your GitHub token.
+- **Planning is separate.** Planning chats run outside a container, as a user that can't read Bellhop's own files. They hold a
+  Claude token, and no GitHub token unless you add one.
 - **No surprise bills.** A repo with settings that would switch Claude to paid API use is refused.
 
-Claude can run any command inside its container, and that container holds your Claude token. List only repos you trust.
+Claude can run any command inside its container or planning chat, and both hold a Claude token. List only repos you trust.
 
 ## Roadmap
 
@@ -94,8 +94,8 @@ Claude can run any command inside its container, and that container holds your C
 - [x] Setup script and [install guide](docs/install.md)
 - [x] Builds, checks, pull requests and fixes
 - [x] Review before each pull request, notifications and history
-- [ ] Orca, planning chats and tickets from a plan
-- [ ] Orca in the setup script
+- [x] Orca, planning chats and tickets from a plan
+- [ ] First run on a real server and phone
 
 To look around with made-up tickets and a pretend Claude, install [pnpm](https://pnpm.io), then run `pnpm install` and
 `pnpm demo`.

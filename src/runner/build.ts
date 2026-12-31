@@ -213,7 +213,7 @@ class Build {
     const fix = job.kind === "fix" ? { diff: await repos.diff(repo.full_name, repo.base, branch, signal), failure: context.lastFailure } : undefined;
     const { ticket, messages } = context;
     const model = job.model ?? config.models[job.size ?? "medium"];
-    const prompt = buildPrompt({ ticket: ticket?.approved ? ticket : undefined, messages, ...(fix ? { fix } : {}) });
+    const prompt = buildPrompt({ ticket: ticket?.approved ? ticket : undefined, messages, plan: context.plan, ...(fix ? { fix } : {}) });
     const outcome = await this.#session("claude", repo.image, work, model, answerSchema, prompt, signal);
     if ("failure" in outcome) throw new Ended(outcome.failure);
     const { answer, used } = outcome;

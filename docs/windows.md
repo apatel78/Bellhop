@@ -69,6 +69,10 @@ install guide's steps 4 and 5 say what it asks, and how to put the app on your p
 Restart the PC and sign in. If the app opens on your phone after a minute or two, with no window open on the PC, it is done. Skip step 6 of the
 guide: your PC was never open to the internet.
 
+Step 7 works here too, except on this PC itself: Orca needs Tailscale to reach the one in Ubuntu, and Tailscale has to stay off in Windows.
+Use another computer, or your phone. Orca takes about 1 GB of memory. With 8 GB in the PC, turn it off if jobs run out of memory: the
+guide's last table says how.
+
 ## Moving to a server later
 
 1. In PowerShell, stop this one: `Unregister-ScheduledTask -TaskName Bellhop`, then `wsl --terminate Bellhop`. Two Bellhops on the same

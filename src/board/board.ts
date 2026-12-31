@@ -1,11 +1,13 @@
-import type { AskCard, AskPage, Board as BoardView, HistoryPage, JobView, LogPage, MessageView, TicketPage } from "../api/types.js";
+import type { AskCard, AskPage, Board as BoardView, ChatView, HistoryPage, JobView, LogPage, MessageView, TicketPage } from "../api/types.js";
 import type { Config } from "../config/config.js";
 import type { Db } from "../queue/db.js";
+import { chatName } from "../orca/orca.js";
+import type { OrcaStore, Plan } from "../orca/store.js";
 import type { Job, Message, Queue } from "../queue/queue.js";
 import { readLog } from "../runner/job-log.js";
 import { modelChoices } from "./actions.js";
 import { history, HISTORY_DAYS } from "./history.js";
-import type { NewTicket, Outbox } from "./outbox.js";
+import type { Outbox } from "./outbox.js";
 import { jobCan, jobView, needsOwner, type Tickets } from "./tickets.js";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -17,6 +19,8 @@ export interface BoardOptions {
   queue: Queue;
   tickets: Tickets;
   outbox: Outbox;
+  store: OrcaStore;
+  orca: () => "on" | "down" | "off";
   problems: () => string[];
   tokenExpiresAt: () => string | undefined;
   pushKey: string | null;
@@ -28,6 +32,7 @@ export interface BoardOptions {
 export class Board {
   readonly #o: BoardOptions;
   readonly #listeners = new Set<() => void>();
+  #watching = 0;
 
   constructor(options: BoardOptions) {
     this.#o = options;
@@ -43,9 +48,20 @@ export class Board {
     return () => this.#listeners.delete(listener);
   }
 
+  /** Whether the app is open somewhere. */
+  isWatched(): boolean {
+    return this.#watching > 0;
+  }
+
+  /** Call when an app opens. Returns what to call when it closes. */
+  watch(): () => void {
+    this.#watching++;
+    return () => void this.#watching--;
+  }
+
   board(): BoardView {
     const { config, queue, tickets, outbox } = this.#o;
-    const { small, medium, large, ask } = config.models;
+    const { small, medium, large, plan, ask } = config.models;
     const limit = queue.getService("claude_limit");
     return {
       name: config.ui.display_name,
@@ -56,16 +72,12 @@ export class Board {
       pause: queue.pause() ?? null,
       limit: limit ? (JSON.parse(limit) as BoardView["limit"]) : null,
       problems: [...this.#o.problems(), ...this.#tokenWarning()],
-      models: { small, medium, large, ask, choices: modelChoices(config) },
+      models: { small, medium, large, plan, ask, choices: modelChoices(config) },
       limits: { turns: config.max_turns, minutes: config.job_timeout_minutes },
       tickets: tickets.cards(),
       asks: queue.lastAsks().map(askCard),
-      filing: outbox.rows("ticket").map((row) => ({
-        id: row.id,
-        repo: row.repo,
-        title: (JSON.parse(row.payload) as NewTicket).title,
-        error: row.error,
-      })),
+      filing: outbox.tickets().map(({ id, repo, ticket, error }) => ({ id, repo, title: ticket.title, error, job: ticket.planned?.job ?? null })),
+      orca: this.#o.orca(),
       pushKey: this.#o.pushKey,
     };
   }
@@ -81,6 +93,7 @@ export class Board {
       textHash: ticket.textHash,
       messages: queue.messages(jobs).map(messageView),
       jobs: this.#withSteps(jobs),
+      chats: this.#o.store.plans(repo, issue).map(chatView),
     };
   }
 
@@ -145,5 +158,17 @@ function askCard(job: Job): AskCard {
     can: jobCan(job),
   };
 }
+
+const chatView = (plan: Plan): ChatView => ({
+  id: plan.id,
+  state: plan.state,
+  model: plan.model,
+  startedAt: plan.created_at,
+  working: plan.working,
+  error: plan.error,
+  messages: [...(plan.opening ? [{ from: "me" as const, text: plan.opening }] : []), ...plan.said],
+  outgoing: plan.outgoing === null ? null : { text: plan.outgoing, failed: plan.outgoing_state === "failed" },
+  name: chatName(plan),
+});
 
 const messageView = (m: Message): MessageView => ({ id: m.id, job: m.job_id, from: m.sender, text: m.text, at: m.created_at });

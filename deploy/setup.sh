@@ -3,6 +3,9 @@
 #
 #   sudo bash setup.sh           install, or update an existing install
 #   sudo bash setup.sh tokens    type in new GitHub and Claude tokens
+#   sudo bash setup.sh pair      show a link that connects Orca on a computer ("pair phone" shows a code for a phone)
+#   sudo bash setup.sh pair list, or pair remove ID      see what is connected to Orca, or cut one off
+#   sudo bash setup.sh push      let Orca push to GitHub, with a token of its own
 #
 # Safe to run again: it keeps your settings, tokens and data.
 set -euo pipefail
@@ -12,6 +15,12 @@ CODE=/opt/bellhop
 SETTINGS=/etc/bellhop
 DATA=/var/lib/bellhop
 NODE=/opt/node24
+ORCA=/opt/orca-server
+ORCA_VERSION=1.4.328 # read its changelog before raising this, and run "pnpm check-orca"
+ORCA_SHA256_arm64=444c006207cad6147a6010317c1e94015b56283b70514b5c63f76e8b376b0d95
+ORCA_SHA256_x64=44e69c82941aac93f6ccbf0424425af09b1ed18eddeb22a29a41be8edfbd159a
+ORCA_PORT=6768
+SHARED=/srv/bellhop
 IMAGE=bellhop-job
 MACHINE_NAME=bellhop
 
@@ -291,6 +300,186 @@ check_containers() {
   containers_online "$base" || stop "containers cannot reach the internet. \"iptables -S FORWARD\" shows the rules in the way"
 }
 
+wants_orca() {
+  ! awk '/^[^ #]/ {on = /^orca:/} on && /enabled: *false/ {off = 1} END {exit !off}' "$SETTINGS/config.yaml"
+}
+
+# As the user Orca runs as, with its own systemd.
+as_orca() {
+  local id
+  id=$(id -u orca)
+  (cd /home/orca && runuser -u orca -- env HOME=/home/orca PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$id" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$id/bus" DO_NOT_TRACK=1 ORCA_TELEMETRY_DISABLED=1 "$@")
+}
+
+# As Bellhop, a client with a profile of its own.
+as_client() {
+  runuser -u bellhop -- env HOME="$DATA/orca" ORCA_USER_DATA_PATH="$DATA/orca" DO_NOT_TRACK=1 ORCA_TELEMETRY_DISABLED=1 "$@"
+}
+
+# Planning chats run outside a container, so Orca gets a user that can read none of Bellhop's files.
+install_orca() {
+  step "Installing Orca, for planning and live view"
+  local file=orca-server-linux-$node_arch.tar.gz sum=ORCA_SHA256_$node_arch claude_version address
+  id orca >/dev/null 2>&1 || useradd --create-home --shell /bin/bash orca
+  chmod 750 /home/orca
+  if [ "$(cat "$ORCA/version" 2>/dev/null)" != "$ORCA_VERSION" ]; then
+    curl -fsSL "https://github.com/stablyai/orca/releases/download/v$ORCA_VERSION/$file" -o "$tmp/$file"
+    echo "${!sum}  $tmp/$file" | sha256sum --check --quiet || stop "the Orca download is damaged"
+    rm -rf "$ORCA.new"
+    mkdir "$ORCA.new"
+    tar -xzf "$tmp/$file" -C "$ORCA.new" --strip-components=1 --no-same-owner
+    echo "$ORCA_VERSION" >"$ORCA.new/version"
+    rm -rf "$ORCA"
+    mv "$ORCA.new" "$ORCA"
+    orca_changed=1
+  fi
+  ln -sfn "$ORCA/bin/orca-ide" /usr/local/bin/orca-ide
+  # The same Claude Code that jobs use
+  claude_version=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$CODE/docker/job/Dockerfile")
+  if [ "$(cat /opt/claude-code/version 2>/dev/null)" != "$claude_version" ]; then
+    npm install --silent --global --prefix /opt/claude-code "@anthropic-ai/claude-code@$claude_version" >/dev/null
+    echo "$claude_version" >/opt/claude-code/version
+  fi
+  ln -sfn /opt/claude-code/bin/claude /usr/local/bin/claude
+
+  # Repos and logs on their way to Orca. Bellhop writes them, and Orca can only read.
+  install -d -o bellhop -g orca -m 750 "$SHARED"
+  install -d -o bellhop -g bellhop -m 755 "$SHARED/repos" "$SHARED/logs"
+
+  if [ ! -s /home/orca/.config/bellhop.env ] || [ "${1:-}" = tokens ]; then ask_orca_token; fi
+  as_orca git config --global url.https://github.com/.pushInsteadOf "$SHARED/repos/"
+  as_orca git config --global credential.helper store
+  as_orca sh -c 'git config --global user.name >/dev/null || git config --global user.name "$1"' sh "$app_login"
+  as_orca sh -c '[ -d ~/bellhop/.git ] || { git init -q -b main ~/bellhop && git -C ~/bellhop -c user.name=Bellhop -c user.email=bellhop@localhost commit -q --allow-empty -m "A place for tabs"; }'
+
+  address=$(tailscale ip -4 | head -1)
+  [ -n "$address" ] || stop "Tailscale has not given this server an address"
+  local units=/home/orca/.config/systemd/user
+  as_orca mkdir -p "$units/orca-serve.service.d"
+  # Its own copy of the settings Bellhop needs, next to the unit that Orca writes.
+  cat >"$tmp/orca.conf" <<CONF
+[Unit]
+# Never give up restarting
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/home/orca/.config/bellhop.env
+Environment=DO_NOT_TRACK=1 ORCA_TELEMETRY_DISABLED=1 DISABLE_UPDATES=1
+# After a reboot, Tailscale's address takes a moment to appear.
+ExecStartPre=/bin/sh -c 'until ip -4 -o address | grep -qF " $address/"; do sleep 1; done'
+TimeoutStartSec=infinity
+CONF
+  if ! cmp -s "$tmp/orca.conf" "$units/orca-serve.service.d/bellhop.conf"; then
+    install -o orca -g orca -m 644 "$tmp/orca.conf" "$units/orca-serve.service.d/bellhop.conf"
+    orca_changed=1
+  fi
+  loginctl enable-linger orca
+  local tries=0
+  until as_orca systemctl --user show-environment >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ $tries -lt 30 ] || stop "the user orca has no systemd of its own"
+    sleep 1
+  done
+  as_orca orca-ide serve service install --bind "$address" --port "$ORCA_PORT" --refuse-public --command /usr/local/bin/orca-ide >"$tmp/orca" 2>&1 || {
+    cat "$tmp/orca"
+    stop "Orca could not be set up as a service"
+  }
+  as_orca systemctl --user daemon-reload
+  if [ -n "${orca_changed:-}" ]; then as_orca systemctl --user restart orca-serve; else as_orca systemctl --user start orca-serve; fi
+  tries=0
+  until as_orca orca-ide status --json 2>/dev/null | jq -e '.. | objects | select(.reachable == true)' >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ $tries -ge 60 ]; then
+      as_orca systemctl --user status orca-serve --no-pager -n 15 || true
+      stop "Orca did not start. Its last messages are above"
+    fi
+    sleep 1
+  done
+  pair_bellhop "$address"
+}
+
+ask_orca_token() {
+  local token
+  echo "Planning chats need a Claude token too. Make a second one with \"claude setup-token\", or press Enter to use the first one again."
+  while true; do
+    read -r -s -p "Claude token for planning (nothing shows as you paste): " token || token=
+    echo
+    token=${token//[[:space:]]/}
+    case $token in
+      "") token=$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$SETTINGS/env") && break ;;
+      sk-ant-oat*) break ;;
+      *) echo "That is not a token from: claude setup-token. It starts with sk-ant-oat." ;;
+    esac
+  done
+  install -d -o orca -g orca -m 700 /home/orca/.config
+  (umask 077 && printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$token" >"$tmp/orca.env")
+  install -o orca -g orca -m 600 "$tmp/orca.env" /home/orca/.config/bellhop.env
+  orca_changed=1
+}
+
+# Bellhop is a client of Orca like any other. The link goes straight from one to the other and is never shown.
+pair_bellhop() {
+  local name link
+  name=$(awk '/^[^ #]/ {on = /^orca:/} on && $1 == "environment:" {print $2}' "$SETTINGS/config.yaml" | tr -d "\"'")
+  name=${name:-home}
+  install -d -o bellhop -g bellhop -m 700 "$DATA" "$DATA/orca"
+  as_client orca-ide worktree list --limit=1 --environment="$name" --json 2>/dev/null | jq -e .ok >/dev/null 2>&1 && return
+  as_client orca-ide environment rm "$name" --json >/dev/null 2>&1 || true
+  link=$(as_orca orca-ide pair --address "$1" --rotate --json | jq -r '.result.pairingUrl // empty')
+  [ -n "$link" ] || stop "Orca did not give Bellhop a way in"
+  as_client orca-ide environment add --name "$name" --pairing-code "$link" --json >/dev/null 2>&1 || stop "Bellhop could not connect to Orca"
+  as_client orca-ide worktree list --limit=1 --environment="$name" --json | jq -e .ok >/dev/null || stop "Bellhop is connected to Orca but gets no answer"
+}
+
+# The ID under which Orca knows Bellhop.
+bellhop_device() {
+  as_client orca-ide environment list --json | jq -r '.result.environments[].pairedDeviceId // empty'
+}
+
+# Orca gives every computer the same name, so say when each was last here.
+list_devices() {
+  as_orca orca-ide pair devices --environment local --json | jq -r --arg own "$(bellhop_device)" '
+    def day: . / 1000 | todate | .[:16] | sub("T"; " ") + " UTC";
+    .result.devices[] | .deviceId + "  " +
+      if .deviceId == $own then "Bellhop itself"
+      elif .lastSeenAt == null then "a link nobody has used, made \(.pairedAt | day)"
+      else "\(if .scope == "mobile" then "phone" else "computer" end), connected \(.pairedAt | day), last seen \(.lastSeenAt | day)" end'
+}
+
+# Shown once, and only here. Whoever has it can open a terminal on this server.
+pair_device() {
+  local address
+  address=$(tailscale ip -4 | head -1)
+  id orca >/dev/null 2>&1 || stop "Orca is not installed yet. Run this script without \"pair\" first"
+  case ${1:-} in
+    "") as_orca orca-ide pair --address "$address" ;;
+    phone) as_orca orca-ide pair --mobile --address "$address" ;;
+    list) list_devices ;;
+    remove)
+      [ -n "${2:-}" ] || stop "say which one, with its ID from: setup.sh pair list"
+      [ "$2" != "$(bellhop_device)" ] || stop "that one is Bellhop itself. Planning would stop working"
+      as_orca orca-ide pair revoke "$2" --environment local
+      ;;
+    *) stop "after \"pair\" comes nothing, phone, list or remove" ;;
+  esac
+}
+
+# Without this, work you take over in Orca stays on this server.
+allow_push() {
+  id orca >/dev/null 2>&1 || stop "Orca is not installed yet. Run this script without \"push\" first"
+  echo "Make a second GitHub token for Orca: fine-grained, the same repos, and only Contents: Read and write."
+  echo "Any Claude chat in Orca can use it, unlike Bellhop's own token."
+  while true; do
+    ask_secret github_token "GitHub token for Orca"
+    if owner=$(github /user | jq -er .login); then break; fi
+    echo "GitHub did not accept that token: $(cat "$tmp/error")"
+  done
+  (umask 077 && printf 'https://%s:%s@github.com\n' "$owner" "$github_token" >"$tmp/push")
+  install -o orca -g orca -m 600 "$tmp/push" /home/orca/.git-credentials
+  echo "Orca can push now."
+}
+
 build() {
   step "Building Bellhop"
   cd "$CODE"
@@ -370,10 +559,17 @@ finish() {
   if [ -n "$problem" ]; then echo "$problem"; fi
   echo "On your phone, turn on Tailscale and open: https://$app_host"
   echo "The first visit can take a minute, while Tailscale gets a certificate."
+  if wants_orca; then
+    echo "To see planning and jobs in Orca on your computer, run: sudo bash $CODE/deploy/setup.sh pair"
+  fi
 }
 
 main() {
   check_server
+  case ${1:-} in
+    pair) pair_device "${2:-}" "${3:-}" && return ;;
+    push) allow_push && return ;;
+  esac
   if in_windows; then prepare_windows; fi
   if [ -z "${BELLHOP_SETUP_CURRENT:-}" ]; then install_packages; fi
   get_code "$@"
@@ -385,6 +581,7 @@ main() {
   check_containers
   build
   confirm_no_job
+  if wants_orca; then install_orca "$@"; fi
   start
   check_jobs
   share
