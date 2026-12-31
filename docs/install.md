@@ -139,13 +139,46 @@ so skip it if you don't need it.
 | Cut off a lost phone or computer | The same with `pair remove` and its ID from that list. Remove it in the Tailscale console too |
 | Turn off Orca and planning | Set `enabled: false` under `orca:` in `/etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
 | Add a repo or change a setting | `sudo nano /etc/bellhop/config.yaml`, then `sudo systemctl restart bellhop` |
+| Go back to a nightly backup | `sudo bash /opt/bellhop/deploy/setup.sh restore` |
 | See what it is doing | `sudo journalctl -u bellhop -f` |
 
 A new repo also has to be added to the GitHub token, on GitHub.
 
-**Backups.** Bellhop copies its database every night, on the same server. For a copy elsewhere, open your server's boot volume in the
-Oracle console, then **Backups**, **Create boot volume backup**. Five are free. Without one, your tickets and pull requests are still on
-GitHub, and only questions, answers and history are lost.
+### Backups
+
+Bellhop copies its database every night and keeps the newest seven, on the same server. They hold what is not on GitHub: questions, answers,
+planning chats and history. Your tickets, code and pull requests are on GitHub, and your settings and tokens are not in the backups.
+
+**To go back to one**, run `sudo bash /opt/bellhop/deploy/setup.sh restore`. It lists the backups, asks which one, and starts Bellhop again.
+
+- Nothing runs or is filed by itself afterwards. A job that was not finished when the backup was made shows as stopped, with **Try again**.
+  A ticket that was on its way to GitHub is on the board, marked **Not filed**. Look on GitHub first, as it may have been done since.
+- What you had before the restore is kept as a backup too, called `before-restore-` and the time. To undo a restore, run it again and pick that one.
+- If the backup is damaged, nothing changes.
+
+**To keep a copy somewhere else**, run this on your computer. Change `ubuntu` if you log in with another name:
+
+```sh
+ssh ubuntu@bellhop 'sudo sh -c "cat \$(ls -t /var/lib/bellhop/backups/bellhop-*.db | head -1)"' > bellhop-backup.db
+```
+
+It holds your conversations, so keep it private. On Oracle you can also open your server's boot volume in the console, then **Backups**,
+**Create boot volume backup**. Five are free.
+
+**To use that copy on a new server**, install Bellhop there first (steps 1 to 5). Then, on your computer:
+
+```sh
+scp bellhop-backup.db ubuntu@bellhop:
+```
+
+And on the server:
+
+```sh
+sudo bash /opt/bellhop/deploy/setup.sh restore ~/bellhop-backup.db
+rm ~/bellhop-backup.db
+```
+
+Then turn notifications on again on your phone.
 
 **If the app stops answering**, check that Tailscale is on, then look at the server in the Oracle console. Oracle may take back a free
-server that has been nearly idle for 7 days. If it does, start again from step 1.
+server that has been nearly idle for 7 days. If it does, start again from step 1, then put back your copy if you kept one.

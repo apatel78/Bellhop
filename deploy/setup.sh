@@ -5,6 +5,7 @@
 #   sudo bash setup.sh tokens    type in new GitHub and Claude tokens
 #   sudo bash setup.sh pair      show a link that connects Orca on a computer ("pair phone" shows a code for a phone)
 #   sudo bash setup.sh pair list, or pair remove ID      see what is connected to Orca, or cut one off
+#   sudo bash setup.sh restore   go back to one of the nightly backups ("restore FILE" takes a copy from elsewhere)
 #   sudo bash setup.sh push      let Orca push to GitHub, with a token of its own
 #
 # Safe to run again: it keeps your settings, tokens and data.
@@ -480,6 +481,46 @@ allow_push() {
   echo "Orca can push now."
 }
 
+# Goes back to a backup. What was there before is kept, so this can be undone the same way.
+restore_backup() {
+  local file=${1:-} number name answer failed=0
+  local -a copies
+  [ -f "$CODE/dist/restore.js" ] || stop "Bellhop is not installed here, or is an old version. Run this script without \"restore\" first"
+  if [ -z "$file" ]; then
+    mapfile -t copies < <(ls -t "$DATA/backups" 2>/dev/null | grep '\.db$')
+    [ ${#copies[@]} -gt 0 ] || stop "there are no backups yet. The first is made within a minute of Bellhop starting"
+    echo "Backups, the newest first:"
+    for number in "${!copies[@]}"; do
+      name=${copies[number]%.db}
+      echo "  $((number + 1))) ${name#bellhop-}"
+    done
+    ask number "Which one?" 1
+    [[ $number =~ ^[1-9][0-9]?$ ]] && [ "$number" -le ${#copies[@]} ] || stop "there is no number $number"
+    file=$DATA/backups/${copies[number - 1]}
+  fi
+  [ -f "$file" ] || stop "there is no file $file"
+  echo "This puts back Bellhop's questions, answers and history from $(basename "$file")."
+  echo "A job that is running now is stopped. What is there now is kept as a backup too. GitHub is not changed."
+  read -r -p "Go on? [y/N]: " answer || answer=
+  [[ $answer = [yY]* ]] || stop "nothing was changed"
+  join_tailscale
+  read_port
+  step "Restoring"
+  install -o bellhop -g bellhop -m 600 "$file" "$DATA/restore.db"
+  systemctl stop bellhop
+  (cd "$DATA" && runuser -u bellhop -- "$NODE/bin/node" "$CODE/dist/restore.js" "$DATA" "$DATA/restore.db") || failed=1
+  rm -f "$DATA/restore.db"
+  # Also when it did not work: then the data is as it was.
+  start
+  [ $failed = 0 ] || stop "Bellhop runs again with the data it had"
+  echo "Bellhop is running again."
+}
+
+read_port() {
+  port=$(sed -n 's/^ *port: *\([0-9]*\).*/\1/p' "$SETTINGS/config.yaml")
+  port=${port:-8787}
+}
+
 build() {
   step "Building Bellhop"
   cd "$CODE"
@@ -569,6 +610,7 @@ main() {
   case ${1:-} in
     pair) pair_device "${2:-}" "${3:-}" && return ;;
     push) allow_push && return ;;
+    restore) restore_backup "${2:-}"; return ;; # without &&, which would hide a failed step
   esac
   if in_windows; then prepare_windows; fi
   if [ -z "${BELLHOP_SETUP_CURRENT:-}" ]; then install_packages; fi
@@ -576,8 +618,7 @@ main() {
   install_node
   join_tailscale
   settings "$@"
-  port=$(sed -n 's/^ *port: *\([0-9]*\).*/\1/p' "$SETTINGS/config.yaml")
-  port=${port:-8787}
+  read_port
   check_containers
   build
   confirm_no_job

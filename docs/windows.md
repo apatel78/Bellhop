@@ -75,10 +75,17 @@ guide's last table says how.
 
 ## Moving to a server later
 
-1. In PowerShell, stop this one: `Unregister-ScheduledTask -TaskName Bellhop`, then `wsl --terminate Bellhop`. Two Bellhops on the same
-   repos would get in each other's way.
-2. In the [Tailscale console](https://console.tailscale.com/admin/machines), remove the machine called `bellhop`, so the new server gets its name.
-3. Follow the [install guide](install.md) on the server.
+1. In PowerShell, stop this one and save its questions, answers and history to a file. Two Bellhops on the same repos would get in each other's way.
 
-Tickets and pull requests come back from GitHub. Questions, answers and history stay on the PC. When you no longer need them,
+   ```powershell
+   wsl -d Bellhop -u root systemctl stop bellhop
+   cmd /c "wsl -d Bellhop -u root cat /var/lib/bellhop/bellhop.db > bellhop-backup.db"
+   Unregister-ScheduledTask -TaskName Bellhop
+   wsl --terminate Bellhop
+   ```
+
+2. In the [Tailscale console](https://console.tailscale.com/admin/machines), remove the machine called `bellhop`, so the new server gets its name.
+3. Follow the [install guide](install.md) on the server. Its part about backups says how to put the file there.
+
+Tickets and pull requests come back from GitHub by themselves. When everything works on the server,
 `wsl --unregister Bellhop` deletes that Ubuntu and everything in it.

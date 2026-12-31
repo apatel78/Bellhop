@@ -143,6 +143,33 @@ expect "and Bellhop still gets in" sh -c "$as_bellhop orca-ide worktree list --e
 printf '%s\n' pretend-push | in_box bash /opt/bellhop/deploy/setup.sh push >/dev/null
 expect "Orca can be given a token to push with" sh -c '[ "$(cat /home/orca/.git-credentials)" = "https://octocat:pretend-push@github.com" ] && [ "$(stat -c "%a %U" /home/orca/.git-credentials)" = "600 orca" ]'
 
+# A question of today is gone after going back to yesterday, and is there again after undoing that.
+in_box tee /tmp/restore.sh >/dev/null <<'RESTORE'
+set -eu
+setup="bash /opt/bellhop/deploy/setup.sh restore"
+data=/var/lib/bellhop
+sql() { (cd $data && runuser -u bellhop -- /opt/node24/bin/node -e 'const D = require("/opt/bellhop/node_modules/better-sqlite3"); const db = new D(process.argv[1]); const q = db.prepare(process.argv[2]); console.log(q.reader ? Object.values(q.get())[0] : q.run().changes)' "$1" "$2"); }
+add() { sql "$1" "INSERT INTO jobs (kind, state, title, ask_id, created_at) VALUES ('run', '$2', '$3', 1, '2026-01-01T00:00:00Z')" >/dev/null; }
+titles() { sql $data/bellhop.db "SELECT group_concat(title || ' ' || state, ', ') FROM (SELECT * FROM jobs ORDER BY id)"; }
+for i in $(seq 60); do ls $data/backups/bellhop-*.db >/dev/null 2>&1 && break; sleep 1; done
+backup=$(ls $data/backups/bellhop-*.db)
+add "$backup" answered old; add "$backup" queued waiting
+systemctl stop bellhop; add $data/bellhop.db answered new; systemctl start bellhop
+echo "not a database" >/tmp/bad.db
+if echo y | $setup /tmp/bad.db; then exit 1; fi
+[ "$(titles)" = "new answered" ]
+if printf '%s\n' 1 n | $setup; then exit 1; fi
+[ "$(titles)" = "new answered" ]
+printf '%s\n' 1 y | $setup
+[ "$(titles)" = "old answered, waiting stopped" ]
+before=$(ls $data/backups/before-restore-*.db)
+echo y | $setup "$before"
+[ "$(titles)" = "new answered" ]
+[ "$(stat -c "%a %U" $data/bellhop.db)" = "600 bellhop" ] && [ ! -e $data/restore.db ]
+RESTORE
+echo "--- a restore"
+in_box bash /tmp/restore.sh && echo "ok    a backup can be put back, and that can be undone" || { echo "WRONG a backup can be put back, and that can be undone"; failed=1; }
+
 app='curl -fsS -H "Host: bellhop.pretend.ts.net" -H "Tailscale-User-Login: me@example.com" http://127.0.0.1:8787/api/board'
 in_box systemctl restart docker
 expect "it comes back after Docker restarts" sh -c "for i in \$(seq 30); do $app && exit; sleep 1; done; exit 1"

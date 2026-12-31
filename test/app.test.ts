@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -13,6 +13,7 @@ import { AuthError, NotFoundError, RateLimitError } from "../src/github/client.j
 import { createRedactor } from "../src/log.js";
 import { Gone } from "../src/notify/push.js";
 import type { Job, JobResult } from "../src/queue/queue.js";
+import { restore } from "../src/queue/restore.js";
 import type { JobContext } from "../src/runner/runner.js";
 import { FakeGitHub, STRANGER } from "./fake-github.js";
 import { testConfig } from "./helpers.js";
@@ -724,6 +725,83 @@ test("backs up and cleans up once a day, and keeps seven copies", async () => {
   expect(names[0]).toBe("bellhop-2026-06-03.db");
   expect(existsSync(join(dir, "backups", "bellhop-2026-06-09.db"))).toBe(true);
   expect(newDays).toBe(9);
+});
+
+test("a restored backup brings back the talk, and starts nothing by itself", async () => {
+  press({ kind: "ask", repo: null, text: "Old question" });
+  await settle();
+  await stopWorker!();
+  stopWorker = undefined;
+  // At the time of the backup: a build waits, one waits for the plan's limit, a ticket and labels are on their way.
+  build(5);
+  build(7);
+  const other = app.queue.claim()!;
+  app.queue.finish(other.id, { state: "blocked", code: "USAGE_LIMIT", summary: "Limit", resumeAt: new Date(now + HOUR).toISOString() });
+  app.queue.resume();
+  github.before = () => {
+    throw new Error("GitHub is away");
+  };
+  press({ kind: "ticket", repo: APP, text: "New ticket" });
+  press({ kind: "ready", repo: APP, issue: 8, size: "small" });
+  await app.close();
+  const copy = join(dir, "copy.db");
+  copyFileSync(join(dir, "bellhop.db"), copy);
+
+  // Then all of that happens, and more.
+  github.before = () => {};
+  app = open();
+  press({ kind: "ask", repo: null, text: "New question" });
+  await settle();
+  await stopWorker!();
+  stopWorker = undefined;
+  expect([...github.issues.values()].filter((one) => one.title === "New ticket")).toHaveLength(1);
+  await expect(restore(dir, copy, now)).rejects.toThrow(/already running/);
+  await app.close();
+
+  const { before, stopped, held } = await restore(dir, copy, now);
+  expect({ stopped, held }).toEqual({ stopped: 2, held: 1 });
+  ran = [];
+  now += 2 * DAY;
+  app = open();
+  await settle();
+  await app.pollOnce();
+  expect(ran).toEqual([]);
+  expect(app.board.board().asks.map((ask) => ask.title)).toEqual(["Old question"]);
+  expect([...github.issues.values()].filter((one) => one.title === "New ticket")).toHaveLength(1);
+  expect(app.board.board().filing).toMatchObject([{ title: "New ticket", error: expect.stringContaining("backup") }]);
+  await stopWorker!();
+  stopWorker = undefined;
+  await app.close();
+
+  // And back again
+  await restore(dir, before!, now);
+  app = open();
+  expect(app.board.board().asks.map((ask) => ask.title)).toContain("New question");
+});
+
+test("a damaged backup changes nothing", async () => {
+  build(5);
+  await app.close();
+  const bad = join(dir, "bad.db");
+  writeFileSync(bad, "not a database");
+  await expect(restore(dir, bad, now)).rejects.toThrow(/damaged/);
+  new Database(bad + "2").close();
+  await expect(restore(dir, bad + "2", now)).rejects.toThrow();
+  await expect(restore(dir, join(dir, "none.db"), now)).rejects.toThrow(/there is no/);
+  expect(readdirSync(dir).filter((name) => name.includes("restoring"))).toEqual([]);
+  app = open();
+  expect(app.queue.count("queued")).toBe(1);
+});
+
+test("a damaged database is kept too, when a backup takes its place", async () => {
+  await app.pollOnce();
+  await app.close();
+  const [copy] = readdirSync(join(dir, "backups"));
+  writeFileSync(join(dir, "bellhop.db"), "broken");
+  const { before } = await restore(dir, join(dir, "backups", copy!), now);
+  expect(readFileSync(before!, "utf8")).toBe("broken");
+  app = open();
+  expect(app.board.board().tickets).toHaveLength(3);
 });
 
 // Reviews on the board
